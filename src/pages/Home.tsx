@@ -14,6 +14,7 @@ import CasosDeEstudio from "@/components/CasosDeEstudio";
 import ConfiguraGafas from "@/components/ConfiguraGafas";
 import { FootprintTrailProvider } from "@/components/FootprintTrail";
 import SiteFooter from "@/components/SiteFooter";
+import { useXRSupport } from "@/hooks/useXRSupport";
 import {
   clearIntroPlayed,
   hasIntroPlayed,
@@ -28,6 +29,11 @@ import {
 // Vite no renderiza en servidor, así que ese motivo ya no aplica, pero
 // el code-splitting en sí sigue valiendo la pena.)
 const HeroVideo = lazy(() => import("@/components/HeroVideo"));
+// Misma idea de lazy loading que HeroVideo, pero gated además por
+// useXRSupport (ver más abajo): el Canvas/store de WebXR de esta
+// escena solo se monta para quien el navegador ya confirmó que puede
+// entrar en VR — nadie más descarga ni ejecuta nada de esto.
+const HomeXRScene = lazy(() => import("@/components/HomeXRScene"));
 
 type Phase = "intro" | "revealed";
 
@@ -35,6 +41,7 @@ export default function Home() {
   const [phase, setPhase] = useState<Phase>("intro");
   const [logoLocked, setLogoLocked] = useState(false);
   const location = useLocation();
+  const vrSupported = useXRSupport();
 
   // Fires the moment the hero video's animation ends. The video's last
   // frame already places the ESTELA mark exactly where the real nav logo
@@ -199,6 +206,16 @@ export default function Home() {
           tiempo — no hace falta repetir la coreografía de reveal de las
           secciones de arriba. */}
       <SiteFooter />
+
+      {/* Escena VR de Home: invisible en la página 2D normal (ver
+          HomeXRScene.tsx), montada solo para quien tiene gafas
+          conectadas — el botón que arranca la sesión vive junto al
+          modelo en HeroBody.tsx, no acá. */}
+      {vrSupported && (
+        <Suspense fallback={null}>
+          <HomeXRScene />
+        </Suspense>
+      )}
 
       {phase === "intro" && (
         <Suspense fallback={null}>

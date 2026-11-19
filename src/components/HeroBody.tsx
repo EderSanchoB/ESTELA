@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react";
+import { useXRSupport } from "@/hooks/useXRSupport";
 
 // React.lazy: depende de WebGL/three.js y es pesado, así que vive en su
 // propio chunk en vez de ir en el bundle principal. (Antes next/dynamic
@@ -6,8 +7,19 @@ import { lazy, Suspense } from "react";
 // servidor — en esta SPA de Vite no hay servidor, pero el code-splitting
 // sigue siendo deseable.)
 const PointCloudModel = lazy(() => import("./PointCloudModel"));
+// Mismo motivo de lazy, pero además: useXRSupport (abajo) decide si este
+// chunk se descarga siquiera — solo quien tiene gafas conectadas paga
+// este peso, nadie más.
+const EnterVRButton = lazy(() => import("./EnterVRButton"));
 
 export default function HeroBody({ visible }: { visible: boolean }) {
+  // Eder: "al usar una PC y tener gafas conectadas, pueda darle al
+  // botón y se active el modo VR" — el botón solo existe para quien
+  // el navegador ya confirmó que puede entrar en VR ahora mismo (ver
+  // useXRSupport.ts); para cualquier otra visita, vrSupported se
+  // queda en false y ni siquiera se intenta cargar el chunk del botón.
+  const vrSupported = useXRSupport();
+
   return (
     <main
       // max-w bumped from 7xl (1280px) to 1600px: the grid below needs the
@@ -43,9 +55,20 @@ export default function HeroBody({ visible }: { visible: boolean }) {
           <br className="hidden md:block" /> transición
         </h1>
 
-        <Suspense fallback={null}>
-          <PointCloudModel className="mx-auto aspect-square w-full max-w-[520px]" />
-        </Suspense>
+        <div className="mx-auto flex w-full max-w-[520px] flex-col items-center">
+          <Suspense fallback={null}>
+            <PointCloudModel className="aspect-square w-full" />
+          </Suspense>
+
+          {/* Eder: el botón vive pegado al modelo que vas a ver
+              flotando en VR, no en otra parte de la página — así
+              queda claro qué es lo que se activa al presionarlo. */}
+          {vrSupported && (
+            <Suspense fallback={null}>
+              <EnterVRButton className="mt-4 rounded-full border border-neutral-900 bg-neutral-900 px-5 py-2.5 font-display text-sm font-medium text-white transition-colors hover:bg-neutral-800" />
+            </Suspense>
+          )}
+        </div>
 
         <h2 className="text-center font-display text-[1.9rem] font-semibold leading-[1.15] text-neutral-900 md:text-right md:text-[2rem]">
           Del objeto material a la experiencia virtual
