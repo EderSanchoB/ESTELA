@@ -703,9 +703,25 @@ function Scene({
     // punto decorativo en vez de "ninguno".
     const hoveredOrderedIndex = hoveredId ? ordered.findIndex((v) => v.id === hoveredId) : -1;
     const hoveredIndex = hoveredOrderedIndex >= 0 ? bgCount + hoveredOrderedIndex : -1;
+    // Solo se resaltan los enlaces de RECORRIDO (flowEdges: video a video
+    // del mismo flujo) — nunca los enlaces de la red general hacia puntos
+    // decorativos, aunque sean vecinos cercanos en el espacio 3D. Eder:
+    // "solamente deberían marcarse los enlaces a los videos relacionados,
+    // el resto sí deben moverse pero no verse tan negros". adjacency.current
+    // (red general + recorrido) se sigue usando para la física elástica más
+    // abajo, pero NO para decidir qué se resalta.
     const highlightEdges: [number, number][] = [];
+    const flowRelated = new Set<number>();
     if (hoveredIndex >= bgCount) {
-      for (const j of adjacency.current[hoveredIndex] ?? []) highlightEdges.push([hoveredIndex, j]);
+      for (const [a, b] of topology.flowEdges) {
+        if (a === hoveredIndex) {
+          highlightEdges.push([a, b]);
+          flowRelated.add(b);
+        } else if (b === hoveredIndex) {
+          highlightEdges.push([a, b]);
+          flowRelated.add(a);
+        }
+      }
     }
 
     // Red general.
@@ -776,7 +792,7 @@ function Scene({
     if (dots) {
       for (let i = 0; i < bgCount; i++) {
         const p = all[i];
-        const isNeighborOfHovered = hoveredIndex >= 0 && (adjacency.current[hoveredIndex] ?? []).includes(i);
+        const isNeighborOfHovered = flowRelated.has(i);
         const s = (1.15 - depth[i] * 0.5) * (isNeighborOfHovered ? 1.4 : 1);
         scratch.matrix.makeScale(s, s, s).setPosition(p.x, p.y, p.z);
         dots.setMatrixAt(i, scratch.matrix);
@@ -810,7 +826,7 @@ function Scene({
       const x = screenPos[idx * 2];
       const y = screenPos[idx * 2 + 1];
       const t = depth[idx];
-      const related = hoveredIndex >= 0 && (idx === hoveredIndex || (adjacency.current[hoveredIndex] ?? []).includes(idx));
+      const related = idx === hoveredIndex || flowRelated.has(idx);
       refs.wrap.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
       refs.wrap.style.zIndex = v.id === hoveredId ? "40" : String(Math.round((1 - t) * 30) + 1);
       refs.wrap.style.visibility = "visible";
