@@ -71,7 +71,6 @@ const SWAY_SPEED = 0.22; // rad/s de la oscilación
 const SWAY_AMPLITUDE = 0.5; // rad (~29°) hacia cada lado
 const MOUSE_TILT_X = 0.22; // rad
 const MOUSE_TILT_Y = 0.35; // rad
-const POSITION_DAMPING = 4; // qué tan rápido se reacomodan los puntos
 
 // Rango de grises según profundidad (0 = adelante, 1 = atrás).
 const MESH_TONE: [number, number] = [0.07, 0.86];
@@ -419,7 +418,6 @@ type SceneProps = {
   dragOffsetRef: React.MutableRefObject<{ x: number; y: number }>;
   pointerStateRef: React.MutableRefObject<PointerState>;
   screenPosRef: React.MutableRefObject<Float32Array>;
-  container: HTMLDivElement | null;
 };
 
 function CameraRig({ baseDistanceRef }: { baseDistanceRef: React.MutableRefObject<number> }) {
@@ -464,7 +462,6 @@ function Scene({
   dragOffsetRef,
   pointerStateRef,
   screenPosRef,
-  container,
 }: SceneProps) {
   const { size, camera } = useThree();
   const outerRef = useRef<THREE.Group>(null);
@@ -589,7 +586,7 @@ function Scene({
     [],
   );
 
-  useFrame((state, delta) => {
+  useFrame((_state, delta) => {
     const root = rootRef.current;
     if (!root) return;
     const dt = Math.min(delta, 0.05);
@@ -1217,7 +1214,6 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
           dragOffsetRef={dragOffsetRef}
           pointerStateRef={pointerStateRef}
           screenPosRef={screenPosRef}
-          container={containerRef.current}
         />
       </Canvas>
 
