@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { LineMaterial, LineSegments2, LineSegmentsGeometry } from "three-stdlib";
@@ -88,6 +88,17 @@ const LABEL_MAX_CHARS_COMPACT = 24;
 // de ir de izquierda a derecha, y así aprovecha la pantalla alta.
 const VERTICAL_ASPECT = 0.85;
 const CAMERA_FOV = 38;
+
+// --- Alto del lienzo: que se adapte a la pantalla, no un % fijo -----------
+// Eder, comparando con la página de referencia (grafo 3D de Spinoza):
+// "en estela el límite no se adapta a la pantalla y en la página de
+// ejemplo sí". Antes era un % fijo de la ventana (70vh) con un mínimo —
+// en pantallas más altas que el título/filtros de arriba, eso dejaba un
+// hueco en blanco antes del footer, sin llegar al borde real de la
+// ventana. Ahora se mide cuánto espacio queda de verdad, desde donde
+// arranca el lienzo hasta el borde inferior de la ventana, y el lienzo
+// ocupa exactamente eso (con un piso mínimo para pantallas muy bajas).
+const MIN_CANVAS_HEIGHT = 560;
 
 // --- Zoom con scroll (pedido 4) --------------------------------------------
 // Pura cámara: multiplica la distancia "de encuadre" que ya calculaba
@@ -1030,6 +1041,7 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
   const nodeRefs = useRef(new Map<string, NodeRefs>());
   const containerRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
+  const [canvasHeight, setCanvasHeight] = useState<number | null>(null);
   const reducedMotion = usePrefersReducedMotion();
 
   // --- Estado compartido para zoom / rotación / arrastre elástico -------
@@ -1069,6 +1081,26 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
     });
     observer.observe(el);
     return () => observer.disconnect();
+  }, []);
+
+  // Alto real disponible: desde donde arranca el lienzo hasta el borde
+  // inferior de la ventana (no un % fijo — ver MIN_CANVAS_HEIGHT arriba).
+  // Se recalcula en cada resize; getBoundingClientRect().top ya refleja
+  // lo que mida el título/filtros de arriba, sin tener que adivinar su
+  // alto a mano. useLayoutEffect (no useEffect): mide y aplica ANTES de
+  // que el navegador pinte, así no se alcanza a ver un salto desde el
+  // piso mínimo al alto real en la primera carga.
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const recalc = () => {
+      const top = el.getBoundingClientRect().top;
+      const available = window.innerHeight - top;
+      setCanvasHeight(Math.max(available, MIN_CANVAS_HEIGHT));
+    };
+    recalc();
+    window.addEventListener("resize", recalc);
+    return () => window.removeEventListener("resize", recalc);
   }, []);
 
   // Zoom con scroll — se registra como listener NATIVO (no onWheel de
@@ -1196,7 +1228,8 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerUp}
-      className="relative h-[70vh] min-h-[560px] w-full touch-none overflow-hidden"
+      className="relative w-full touch-none overflow-hidden"
+      style={{ height: canvasHeight ?? MIN_CANVAS_HEIGHT }}
     >
       <Canvas
         frameloop={activeId ? "never" : "always"}
