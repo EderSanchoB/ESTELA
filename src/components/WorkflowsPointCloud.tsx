@@ -31,6 +31,27 @@ import VideoPlayerModal from "./VideoPlayerModal";
  *    título, como texto suelto sin recuadro, en letra pequeña y delgada.
  *    Al hacer clic, el video se reproduce en primer plano dentro de la
  *    página (ver VideoPlayerModal.tsx).
+ *
+ * --- Inspiración tomada de otro proyecto (grafo 3D de Spinoza) ----------
+ *
+ * Eder pidió 4 cosas puntuales inspiradas en ese proyecto, dejando claro
+ * que es solo inspiración, no un calco:
+ *
+ * 4. Zoom con scroll (acercar/alejar la cámara), sin que esto cambie el
+ *    tamaño configurado de los puntos ni el grosor de las líneas — es
+ *    pura cámara (dolly), los tamaños en mundo real se quedan igual.
+ * 5. El meneo/inclinación suave de siempre se mantiene, pero ahora
+ *    también se puede arrastrar con el mouse sobre espacio vacío para
+ *    rotar la figura libremente (se acumula, no se resetea).
+ * 6. Cualquier punto (decorativo o de video) se puede "agarrar" y
+ *    arrastrar — sus vecinos en la red se estiran detrás de él como una
+ *    tela elástica, y todo vuelve a su lugar al soltar.
+ * 7. Al pasar o presionar un punto de video se resaltan sus enlaces
+ *    directos (línea más gruesa, tono oscuro) y, además, los enlaces del
+ *    recorrido (flowEdges) usan un estilo de línea distinto según el
+ *    Nivel del video: Principiante = sólida, Intermedio = dashed,
+ *    Avanzado = punteada — así el estilo de línea cuenta algo del
+ *    contenido, no solo decora.
  */
 
 type Vec3 = [number, number, number];
@@ -68,6 +89,45 @@ const LABEL_MAX_CHARS_COMPACT = 24;
 // de ir de izquierda a derecha, y así aprovecha la pantalla alta.
 const VERTICAL_ASPECT = 0.85;
 const CAMERA_FOV = 38;
+
+// --- Zoom con scroll (pedido 4) --------------------------------------------
+// Pura cámara: multiplica la distancia "de encuadre" que ya calculaba
+// CameraRig. No toca BG_DOT_RADIUS, NODE_IDLE_SIZE ni el linewidth de las
+// líneas — esos siguen definiendo el tamaño/grosor real, el zoom solo
+// acerca o aleja la cámara (igual que acercarte una foto con la vista).
+const ZOOM_MIN = 0.45; // más cerca
+const ZOOM_MAX = 2.4; // más lejos
+const ZOOM_WHEEL_SENSITIVITY = 0.0016;
+
+// --- Rotación libre arrastrando (pedido 5) ---------------------------------
+const DRAG_ROTATE_SENSITIVITY = 0.006; // rad por px arrastrado
+
+// --- Arrastre elástico de un punto (pedido 6) ------------------------------
+// Umbral en píxeles para "agarrar" un punto al presionar; más grande que
+// el punto visual porque los dedos/el mouse no son tan precisos.
+const GRAB_HIT_RADIUS_PX = 22;
+// Movimiento mínimo (px) antes de considerar que fue un arrastre y no un
+// clic — así un clic normal sobre un video (para reproducirlo) no se
+// confunde con un intento de agarrarlo.
+const DRAG_MOVE_THRESHOLD_PX = 5;
+// Qué fracción del desplazamiento de un punto se "contagia" a sus
+// vecinos directos en la red — más alto = se estira más lejos.
+const STRETCH_PROPAGATION = 0.55;
+// Qué tan rápido se relaja cada punto hacia su posición objetivo
+// (propia posición de reposo + el estiramiento heredado de sus vecinos).
+const RELAX_SPEED = 7;
+
+// --- Resaltado de enlaces por nivel (pedido 7) -----------------------------
+const NIVEL_DASH: Record<string, { dashed: boolean; dashSize: number; gapSize: number }> = {
+  principiante: { dashed: false, dashSize: 1, gapSize: 0 },
+  intermedio: { dashed: true, dashSize: 0.14, gapSize: 0.09 },
+  avanzado: { dashed: true, dashSize: 0.035, gapSize: 0.075 },
+};
+function nivelKey(nivel: string | undefined): string {
+  return (nivel || "").trim().toLowerCase();
+}
+const HIGHLIGHT_LINEWIDTH = 3.4;
+const HIGHLIGHT_TONE = 0.03; // casi negro, dentro de la gama de grises actual
 
 // --- Utilidades ------------------------------------------------------------
 
@@ -255,6 +315,18 @@ function buildTopology(points: Vec3[], ordered: WorkflowVideo[], bgCount: number
   return { meshEdges, flowEdges };
 }
 
+/** Lista de adyacencia (vecinos directos) combinando red general + recorridos. */
+function buildAdjacency(topology: Topology, n: number): number[][] {
+  const adj: number[][] = Array.from({ length: n }, () => []);
+  const addEdge = ([a, b]: [number, number]) => {
+    adj[a].push(b);
+    adj[b].push(a);
+  };
+  topology.meshEdges.forEach(addEdge);
+  topology.flowEdges.forEach(addEdge);
+  return adj;
+}
+
 // --- Etiquetas sin choques --------------------------------------------------
 
 type ScreenNode = { id: string; x: number; y: number; refs: NodeRefs };
@@ -323,6 +395,18 @@ type NodeRefs = {
 
 type NodeRegistry = React.MutableRefObject<Map<string, NodeRefs>>;
 
+/** Estado del puntero compartido entre el contenedor (DOM) y la escena 3D. */
+type PointerState = {
+  mode: "idle" | "rotate" | "drag-point";
+  downX: number;
+  downY: number;
+  curX: number;
+  curY: number;
+  moved: boolean;
+  grabbedIndex: number; // -1 = ninguno
+  grabStarted: boolean; // la escena ya capturó la posición inicial del punto agarrado
+};
+
 type SceneProps = {
   ordered: WorkflowVideo[];
   targets: Map<string, Vec3>;
@@ -331,9 +415,14 @@ type SceneProps = {
   nodeRefs: NodeRegistry;
   pointer: React.MutableRefObject<{ x: number; y: number }>;
   reducedMotion: boolean;
+  zoomRef: React.MutableRefObject<number>;
+  dragOffsetRef: React.MutableRefObject<{ x: number; y: number }>;
+  pointerStateRef: React.MutableRefObject<PointerState>;
+  screenPosRef: React.MutableRefObject<Float32Array>;
+  container: HTMLDivElement | null;
 };
 
-function CameraRig() {
+function CameraRig({ baseDistanceRef }: { baseDistanceRef: React.MutableRefObject<number> }) {
   const { camera, size } = useThree();
   useEffect(() => {
     const cam = camera as THREE.PerspectiveCamera;
@@ -349,12 +438,17 @@ function CameraRig() {
     const distForHeight = halfH / Math.tan(vHalf);
     const distance = Math.max(distForWidth, distForHeight) + CLOUD_RADII[2] * 0.3;
     cam.fov = CAMERA_FOV;
+    // La distancia "de encuadre" ahora es solo la BASE: el zoom con
+    // scroll la multiplica cada cuadro (ver useFrame de Scene). Por eso
+    // acá ya no se fija cam.position directamente — el near/far sí se
+    // calculan generosos para cubrir todo el rango de zoom posible.
+    baseDistanceRef.current = distance;
     cam.position.set(0, 0, distance);
-    cam.near = 0.1;
-    cam.far = distance * 3;
+    cam.near = 0.05;
+    cam.far = distance * ZOOM_MAX * 3;
     cam.lookAt(0, 0, 0);
     cam.updateProjectionMatrix();
-  }, [camera, size]);
+  }, [camera, size, baseDistanceRef]);
   return null;
 }
 
@@ -366,21 +460,44 @@ function Scene({
   nodeRefs,
   pointer,
   reducedMotion,
+  zoomRef,
+  dragOffsetRef,
+  pointerStateRef,
+  screenPosRef,
+  container,
 }: SceneProps) {
-  const { size } = useThree();
+  const { size, camera } = useThree();
   const outerRef = useRef<THREE.Group>(null);
   const rootRef = useRef<THREE.Group>(null);
   const vertical = size.width / Math.max(size.height, 1) < VERTICAL_ASPECT;
   const dotsRef = useRef<THREE.InstancedMesh>(null);
   const swayClock = useRef(0);
   const tilt = useRef({ x: 0, y: 0 });
-  const current = useRef(new Map<string, THREE.Vector3>());
+  const baseDistanceRef = useRef(12);
   const bgCount = BACKGROUND_POINTS.length;
 
-  // Posiciones actuales (animadas) de los videos: un video nuevo nace en
-  // el centro y se desliza a su lugar; los existentes se mueven suave.
+  // --- Posiciones simuladas de TODOS los puntos (fondo + video) ----------
+  // Lo que se "dibuja" cada cuadro es una mezcla de la posición de reposo
+  // (el fondo nunca se mueve solo; los videos sí, cuando cambian los
+  // filtros) y el estiramiento que le contagian sus vecinos si alguno se
+  // arrastra. Los puntos de fondo se guardan en un arreglo por ÍNDICE
+  // (su orden nunca cambia); los de video, en un Map por ID — así, si un
+  // filtro cambia cuántos videos hay y el orden se recorre, cada video
+  // conserva SU propia posición en vez de heredar por accidente la de
+  // "lo que antes estaba en ese mismo índice" (el bug que tenía la
+  // primera versión de este arrastre elástico).
+  const bgSim = useRef<THREE.Vector3[]>(BACKGROUND_POINTS.map((p) => new THREE.Vector3(...p)));
+  const videoSim = useRef(new Map<string, THREE.Vector3>());
+  const adjacency = useRef<number[][]>([]);
+  const grabWorldPos = useRef(new THREE.Vector3());
+  const grabRight = useRef(new THREE.Vector3());
+  const grabUp = useRef(new THREE.Vector3());
+  const grabDistance = useRef(12);
+
+  // Un video nuevo nace en el centro y se desliza a su lugar (igual que
+  // antes); uno que desaparece del filtro se olvida.
   useEffect(() => {
-    const map = current.current;
+    const map = videoSim.current;
     for (const id of Array.from(map.keys())) {
       if (!targets.has(id)) map.delete(id);
     }
@@ -388,6 +505,10 @@ function Scene({
       if (!map.has(id)) map.set(id, new THREE.Vector3(0, 0, 0));
     }
   }, [targets]);
+
+  useEffect(() => {
+    adjacency.current = buildAdjacency(topology, bgCount + ordered.length);
+  }, [topology, ordered.length, bgCount]);
 
   // Red general: un solo buffer de segmentos de 1 px con color por vértice.
   const meshLines = useMemo(() => {
@@ -399,11 +520,39 @@ function Scene({
     return new THREE.LineSegments(geometry, material);
   }, [topology]);
 
-  // Recorrido de cada flujo: línea gruesa (LineSegments2) con color por vértice.
-  const flowLines = useMemo(() => {
+  // Recorrido de cada flujo, separado en 3 "baldes" según el Nivel del
+  // video (Principiante=sólida, Intermedio=dashed, Avanzado=punteada) —
+  // un LineMaterial solo puede tener UN patrón de guiones, así que cada
+  // estilo necesita su propia geometría + material.
+  const flowBuckets = useMemo(() => {
+    const make = (dashed: boolean, dashSize: number, gapSize: number) => {
+      const geometry = new LineSegmentsGeometry();
+      const material = new LineMaterial({
+        linewidth: 2.2,
+        vertexColors: true,
+        dashed,
+        dashScale: 1,
+        dashSize,
+        gapSize,
+      });
+      return new LineSegments2(geometry, material);
+    };
+    return {
+      principiante: make(false, 1, 0),
+      intermedio: make(true, NIVEL_DASH.intermedio.dashSize, NIVEL_DASH.intermedio.gapSize),
+      avanzado: make(true, NIVEL_DASH.avanzado.dashSize, NIVEL_DASH.avanzado.gapSize),
+    };
+  }, []);
+
+  // Línea de resalte (enlaces directos del punto bajo el mouse/presionado)
+  // — se dibuja ENCIMA de la línea normal de ese enlace, más gruesa y casi
+  // negra, dentro de la misma gama de grises que ya se usa.
+  const highlightLines = useMemo(() => {
     const geometry = new LineSegmentsGeometry();
-    const material = new LineMaterial({ linewidth: 2.2, vertexColors: true });
-    return new LineSegments2(geometry, material);
+    const material = new LineMaterial({ linewidth: HIGHLIGHT_LINEWIDTH, color: 0x0a0a0a });
+    const obj = new LineSegments2(geometry, material);
+    obj.renderOrder = 10;
+    return obj;
   }, []);
 
   useEffect(() => () => {
@@ -412,13 +561,21 @@ function Scene({
   }, [meshLines]);
 
   useEffect(() => () => {
-    flowLines.geometry.dispose();
-    flowLines.material.dispose();
-  }, [flowLines]);
+    Object.values(flowBuckets).forEach((obj) => {
+      obj.geometry.dispose();
+      obj.material.dispose();
+    });
+  }, [flowBuckets]);
+
+  useEffect(() => () => {
+    highlightLines.geometry.dispose();
+    highlightLines.material.dispose();
+  }, [highlightLines]);
 
   useEffect(() => {
-    flowLines.material.resolution.set(size.width, size.height);
-  }, [flowLines, size]);
+    Object.values(flowBuckets).forEach((obj) => obj.material.resolution.set(size.width, size.height));
+    highlightLines.material.resolution.set(size.width, size.height);
+  }, [flowBuckets, highlightLines, size]);
 
   const scratch = useMemo(
     () => ({
@@ -426,7 +583,8 @@ function Scene({
       ndc: new THREE.Vector3(),
       color: new THREE.Color(),
       matrix: new THREE.Matrix4(),
-      all: [] as THREE.Vector3[],
+      disp: [] as THREE.Vector3[],
+      avg: new THREE.Vector3(),
     }),
     [],
   );
@@ -434,32 +592,100 @@ function Scene({
   useFrame((state, delta) => {
     const root = rootRef.current;
     if (!root) return;
-    const camera = state.camera;
     const dt = Math.min(delta, 0.05);
+    const ps = pointerStateRef.current;
 
-    // Rotación: giro automático muy lento (se detiene al pasar el mouse
-    // sobre un video, para que sea fácil hacerle clic) + inclinación
-    // leve siguiendo al mouse.
-    if (!reducedMotion && !hoveredId) swayClock.current += SWAY_SPEED * dt;
+    // --- Zoom con scroll: pura cámara, nunca toca tamaños/grosores ----
+    const cam = camera as THREE.PerspectiveCamera;
+    cam.position.set(0, 0, baseDistanceRef.current * zoomRef.current);
+
+    // --- Rotación: meneo/tilt pasivo de siempre + arrastre acumulado ---
+    if (!reducedMotion && !hoveredId && ps.mode !== "rotate") swayClock.current += SWAY_SPEED * dt;
     const sway = Math.sin(swayClock.current) * SWAY_AMPLITUDE;
     const ease = 1 - Math.exp(-dt * 3);
     tilt.current.x += (pointer.current.y * MOUSE_TILT_X - tilt.current.x) * ease;
     tilt.current.y += (pointer.current.x * MOUSE_TILT_Y - tilt.current.y) * ease;
-    root.rotation.set(tilt.current.x, sway + tilt.current.y, 0);
+    root.rotation.set(
+      tilt.current.x + dragOffsetRef.current.x,
+      sway + tilt.current.y + dragOffsetRef.current.y,
+      0,
+    );
     (outerRef.current ?? root).updateMatrixWorld();
 
-    // Animación de posiciones de los videos hacia su destino.
-    const move = 1 - Math.exp(-dt * POSITION_DAMPING);
-    for (const [id, pos] of current.current) {
-      const t = targets.get(id);
-      if (t) pos.lerp(scratch.world.set(t[0], t[1], t[2]), move);
+    // --- Posiciones de reposo y simuladas de este cuadro -----------------
+    // Arreglos "planos" por índice, construidos de nuevo cada cuadro para
+    // no reordenar nada a mano — pero los Vector3 de adentro SÍ son los
+    // mismos objetos persistentes (bgSim.current / videoSim.current), así
+    // que mutarlos acá abajo (sim[i].x += ...) sigue mutando el estado
+    // real de cada punto, no una copia descartable.
+    const rest: THREE.Vector3[] = BACKGROUND_POINTS.map((p) => scratch.world.set(p[0], p[1], p[2]).clone());
+    // Copia superficial: el arreglo es nuevo, pero cada Vector3 adentro
+    // sigue siendo el objeto persistente real (bgSim.current[i]) — si no
+    // se copiara, el .push(...) de abajo iría agregando videos sin fin
+    // al arreglo persistente de fondo en cada cuadro.
+    const sim: THREE.Vector3[] = [...bgSim.current];
+    ordered.forEach((v) => {
+      const t = targets.get(v.id);
+      if (t) rest.push(scratch.world.set(t[0], t[1], t[2]).clone());
+      sim.push(videoSim.current.get(v.id) ?? new THREE.Vector3());
+    });
+    const n = sim.length;
+
+    // --- Punto agarrado: se mueve con el puntero, en el plano de la
+    // pantalla a su propia profundidad (no con un raycast a un plano
+    // 3D explícito — más simple y suficientemente preciso para esto). --
+    if (ps.mode === "drag-point" && ps.grabbedIndex >= 0 && ps.grabbedIndex < n) {
+      const idx = ps.grabbedIndex;
+      if (!ps.grabStarted) {
+        root.localToWorld(grabWorldPos.current.copy(sim[idx]));
+        camera.matrixWorld.extractBasis(grabRight.current, grabUp.current, scratch.world);
+        grabDistance.current = grabWorldPos.current.distanceTo(camera.position);
+        ps.grabStarted = true;
+      }
+      // px → unidades de mundo a la profundidad del punto (mismo criterio
+      // que usa la perspectiva: más lejos, el mismo gesto mueve más).
+      const vFov = THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).fov);
+      const worldPerPixel = (2 * Math.tan(vFov / 2) * grabDistance.current) / Math.max(size.height, 1);
+      const dx = (ps.curX - ps.downX) * worldPerPixel;
+      const dy = (ps.curY - ps.downY) * worldPerPixel;
+      scratch.world
+        .copy(grabWorldPos.current)
+        .addScaledVector(grabRight.current, dx)
+        .addScaledVector(grabUp.current, -dy);
+      root.worldToLocal(scratch.world);
+      sim[idx].copy(scratch.world);
+    } else if (ps.grabStarted) {
+      ps.grabStarted = false;
+    }
+
+    // --- Relajación elástica: cada punto (salvo el agarrado) se acerca
+    // a su reposo + una fracción del estiramiento de sus vecinos. ------
+    const disp = scratch.disp;
+    disp.length = 0;
+    for (let i = 0; i < n; i++) {
+      const d = new THREE.Vector3().subVectors(sim[i], rest[i]);
+      disp.push(d);
+    }
+    const relaxEase = 1 - Math.exp(-dt * RELAX_SPEED);
+    const adj = adjacency.current;
+    for (let i = 0; i < n; i++) {
+      if (ps.mode === "drag-point" && i === ps.grabbedIndex) continue;
+      const neighbors = adj[i];
+      scratch.avg.set(0, 0, 0);
+      if (neighbors && neighbors.length) {
+        for (const j of neighbors) scratch.avg.add(disp[j]);
+        scratch.avg.multiplyScalar(STRETCH_PROPAGATION / neighbors.length);
+      }
+      const targetX = rest[i].x + scratch.avg.x;
+      const targetY = rest[i].y + scratch.avg.y;
+      const targetZ = rest[i].z + scratch.avg.z;
+      sim[i].x += (targetX - sim[i].x) * relaxEase;
+      sim[i].y += (targetY - sim[i].y) * relaxEase;
+      sim[i].z += (targetZ - sim[i].z) * relaxEase;
     }
 
     // Lista completa de puntos (fondo + videos) en coordenadas locales.
-    const all = scratch.all;
-    all.length = 0;
-    for (const p of BACKGROUND_POINTS) all.push(new THREE.Vector3(p[0], p[1], p[2]));
-    for (const v of ordered) all.push(current.current.get(v.id) ?? new THREE.Vector3());
+    const all = sim;
 
     // Profundidad real de cada punto → tono (0 = adelante, 1 = atrás).
     // Se normaliza contra el punto más cercano y el más lejano de ESTE
@@ -472,6 +698,18 @@ function Scene({
     const dSpan = Math.max(Math.max(...distances) - dMin, 1e-6);
     const depth = distances.map((d) => (d - dMin) / dSpan);
     const tone = (range: [number, number], t: number) => range[0] + (range[1] - range[0]) * t;
+
+    // --- Enlaces directos del punto resaltado (hover) -------------------
+    // Ojo: si hoveredId quedara "huérfano" (un video que ya no está en
+    // `ordered`, p. ej. justo al cambiar un filtro), findIndex da -1 —
+    // sin este chequeo, bgCount + (-1) apuntaría por error al último
+    // punto decorativo en vez de "ninguno".
+    const hoveredOrderedIndex = hoveredId ? ordered.findIndex((v) => v.id === hoveredId) : -1;
+    const hoveredIndex = hoveredOrderedIndex >= 0 ? bgCount + hoveredOrderedIndex : -1;
+    const highlightEdges: [number, number][] = [];
+    if (hoveredIndex >= bgCount) {
+      for (const j of adjacency.current[hoveredIndex] ?? []) highlightEdges.push([hoveredIndex, j]);
+    }
 
     // Red general.
     const pos = meshLines.geometry.getAttribute("position") as THREE.BufferAttribute;
@@ -490,21 +728,50 @@ function Scene({
     col.needsUpdate = true;
     meshLines.geometry.computeBoundingSphere();
 
-    // Recorridos (líneas gruesas).
-    if (topology.flowEdges.length > 0) {
-      const fp: number[] = [];
-      const fc: number[] = [];
-      for (const [a, b] of topology.flowEdges) {
-        fp.push(all[a].x, all[a].y, all[a].z, all[b].x, all[b].y, all[b].z);
-        const ga = tone(FLOW_TONE, depth[a]);
-        const gb = tone(FLOW_TONE, depth[b]);
-        fc.push(ga, ga, ga, gb, gb, gb);
+    // Recorridos (líneas gruesas), repartidos en el balde de su Nivel.
+    const byBucket: Record<string, { p: number[]; c: number[] }> = {
+      principiante: { p: [], c: [] },
+      intermedio: { p: [], c: [] },
+      avanzado: { p: [], c: [] },
+    };
+    for (const [a, b] of topology.flowEdges) {
+      const video = ordered[b - bgCount] ?? ordered[a - bgCount];
+      const key = nivelKey(video?.nivel);
+      const bucket = byBucket[key] ?? byBucket.principiante;
+      const pa = all[a];
+      const pb = all[b];
+      bucket.p.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
+      const ga = tone(FLOW_TONE, depth[a]);
+      const gb = tone(FLOW_TONE, depth[b]);
+      bucket.c.push(ga, ga, ga, gb, gb, gb);
+    }
+    (Object.keys(flowBuckets) as (keyof typeof flowBuckets)[]).forEach((key) => {
+      const obj = flowBuckets[key];
+      const data = byBucket[key];
+      if (data.p.length > 0) {
+        obj.geometry.setPositions(data.p);
+        obj.geometry.setColors(data.c);
+        // Requerido para que el patrón de guiones/puntos (dashed) se vea
+        // bien — sin esto, los atributos de distancia quedan en su
+        // valor por defecto y el patrón no se calcula.
+        obj.computeLineDistances();
+        obj.visible = true;
+      } else {
+        obj.visible = false;
       }
-      flowLines.geometry.setPositions(fp);
-      flowLines.geometry.setColors(fc);
-      flowLines.visible = true;
+    });
+
+    // Resalte de enlaces del punto bajo el mouse.
+    if (highlightEdges.length > 0) {
+      const hp: number[] = [];
+      for (const [a, b] of highlightEdges) {
+        hp.push(all[a].x, all[a].y, all[a].z, all[b].x, all[b].y, all[b].z);
+      }
+      highlightLines.geometry.setPositions(hp);
+      (highlightLines.material as LineMaterial).color.setScalar(HIGHLIGHT_TONE);
+      highlightLines.visible = true;
     } else {
-      flowLines.visible = false;
+      highlightLines.visible = false;
     }
 
     // Puntos decorativos.
@@ -512,14 +779,25 @@ function Scene({
     if (dots) {
       for (let i = 0; i < bgCount; i++) {
         const p = all[i];
-        const s = 1.15 - depth[i] * 0.5;
+        const isNeighborOfHovered = hoveredIndex >= 0 && (adjacency.current[hoveredIndex] ?? []).includes(i);
+        const s = (1.15 - depth[i] * 0.5) * (isNeighborOfHovered ? 1.4 : 1);
         scratch.matrix.makeScale(s, s, s).setPosition(p.x, p.y, p.z);
         dots.setMatrixAt(i, scratch.matrix);
-        const g = tone(MESH_TONE, depth[i]);
+        const g = isNeighborOfHovered ? HIGHLIGHT_TONE : tone(MESH_TONE, depth[i]);
         dots.setColorAt(i, scratch.color.setRGB(g, g, g));
       }
       dots.instanceMatrix.needsUpdate = true;
       if (dots.instanceColor) dots.instanceColor.needsUpdate = true;
+    }
+
+    // Posiciones en pantalla de TODOS los puntos (para poder "agarrar"
+    // cualquiera desde el manejador de puntero en el contenedor, que no
+    // tiene acceso directo a la cámara/escena).
+    const screenPos = screenPosRef.current;
+    for (let i = 0; i < n && i * 2 + 1 < screenPos.length; i++) {
+      scratch.ndc.copy(all[i]).applyMatrix4(root.matrixWorld).project(camera);
+      screenPos[i * 2] = ((scratch.ndc.x + 1) / 2) * size.width;
+      screenPos[i * 2 + 1] = ((1 - scratch.ndc.y) / 2) * size.height;
     }
 
     // Videos: el punto y su etiqueta son HTML normal (para que sean
@@ -531,16 +809,16 @@ function Scene({
     ordered.forEach((v, i) => {
       const refs = nodeRefs.current.get(v.id);
       if (!refs?.wrap) return;
-      const p = all[bgCount + i];
-      scratch.ndc.copy(p).applyMatrix4(root.matrixWorld).project(camera);
-      const x = ((scratch.ndc.x + 1) / 2) * size.width;
-      const y = ((1 - scratch.ndc.y) / 2) * size.height;
-      const t = depth[bgCount + i];
+      const idx = bgCount + i;
+      const x = screenPos[idx * 2];
+      const y = screenPos[idx * 2 + 1];
+      const t = depth[idx];
+      const related = hoveredIndex >= 0 && (idx === hoveredIndex || (adjacency.current[hoveredIndex] ?? []).includes(idx));
       refs.wrap.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
       refs.wrap.style.zIndex = v.id === hoveredId ? "40" : String(Math.round((1 - t) * 30) + 1);
       refs.wrap.style.visibility = "visible";
       if (refs.dot && v.id !== hoveredId) {
-        const g = Math.round(tone(VIDEO_TONE, t) * 255);
+        const g = Math.round((related ? HIGHLIGHT_TONE : tone(VIDEO_TONE, t)) * 255);
         refs.dot.style.backgroundColor = `rgb(${g},${g},${g})`;
         refs.dot.style.borderColor = `rgb(${g},${g},${g})`;
       }
@@ -561,11 +839,14 @@ function Scene({
 
   return (
     <>
-      <CameraRig />
+      <CameraRig baseDistanceRef={baseDistanceRef} />
       <group ref={outerRef} rotation={[0, 0, vertical ? -Math.PI / 2 : 0]}>
       <group ref={rootRef}>
         <primitive object={meshLines} />
-        <primitive object={flowLines} />
+        <primitive object={flowBuckets.principiante} />
+        <primitive object={flowBuckets.intermedio} />
+        <primitive object={flowBuckets.avanzado} />
+        <primitive object={highlightLines} />
         <instancedMesh ref={dotsRef} args={[undefined, undefined, bgCount]} frustumCulled={false}>
           <sphereGeometry args={[BG_DOT_RADIUS, 10, 10]} />
           <meshBasicMaterial />
@@ -738,12 +1019,34 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
   const [compact, setCompact] = useState(false);
   const reducedMotion = usePrefersReducedMotion();
 
+  // --- Estado compartido para zoom / rotación / arrastre elástico -------
+  const zoomRef = useRef(1);
+  const dragOffsetRef = useRef({ x: 0, y: 0 });
+  const suppressClickRef = useRef<Set<string>>(new Set());
+  const pointerStateRef = useRef<PointerState>({
+    mode: "idle",
+    downX: 0,
+    downY: 0,
+    curX: 0,
+    curY: 0,
+    moved: false,
+    grabbedIndex: -1,
+    grabStarted: false,
+  });
+  // Se redimensiona cuando cambia la cantidad de puntos (ver más abajo).
+  const screenPosRef = useRef(new Float32Array(0));
+
   const ordered = useMemo(() => orderVideos(videos), [videos]);
   const targets = useMemo(() => layoutVideos(ordered), [ordered]);
   const topology = useMemo(() => {
     const points: Vec3[] = [...BACKGROUND_POINTS, ...ordered.map((v) => targets.get(v.id) as Vec3)];
     return buildTopology(points, ordered, BACKGROUND_POINTS.length);
   }, [ordered, targets]);
+
+  useEffect(() => {
+    const n = BACKGROUND_POINTS.length + ordered.length;
+    if (screenPosRef.current.length !== n * 2) screenPosRef.current = new Float32Array(n * 2);
+  }, [ordered.length]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -755,6 +1058,24 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
     return () => observer.disconnect();
   }, []);
 
+  // Zoom con scroll — se registra como listener NATIVO (no onWheel de
+  // React) porque React marca los handlers de wheel como "passive": un
+  // preventDefault() adentro de un onWheel de JSX no bloquea el scroll
+  // de la página, y acá sí lo queremos bloquear mientras el puntero está
+  // sobre la nube (si no, cada intento de hacer zoom también desplazaría
+  // la página entera hacia arriba o abajo).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = 1 + e.deltaY * ZOOM_WHEEL_SENSITIVITY;
+      zoomRef.current = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoomRef.current * factor));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
   const setHoveredId = (updater: (id: string | null) => string | null) => setHoveredIdState(updater);
 
   function handleMouseMove(event: React.MouseEvent<HTMLDivElement>) {
@@ -764,6 +1085,91 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
       x: (event.clientX - rect.left) / rect.width - 0.5,
       y: (event.clientY - rect.top) / rect.height - 0.5,
     };
+
+    const ps = pointerStateRef.current;
+    ps.curX = event.clientX;
+    ps.curY = event.clientY;
+    if (ps.mode === "idle") return;
+    if (!ps.moved) {
+      const totalDx = event.clientX - ps.downX;
+      const totalDy = event.clientY - ps.downY;
+      if (Math.hypot(totalDx, totalDy) > DRAG_MOVE_THRESHOLD_PX) ps.moved = true;
+    }
+    if (ps.mode === "rotate") {
+      // Acumulativo: cada movimiento suma al ángulo ya acumulado (no se
+      // resetea), así el "ligero movimiento" de siempre se sigue viendo
+      // encima de lo que el usuario ya giró con el arrastre. movementX/Y
+      // ya es el delta desde el mousemove anterior — no hay que
+      // calcularlo a mano (y hacerlo a mano acá era, de hecho, un bug:
+      // ps.curX ya se había sobrescrito arriba antes de usarlo).
+      dragOffsetRef.current.y += (event.movementX || 0) * DRAG_ROTATE_SENSITIVITY;
+      dragOffsetRef.current.x += (event.movementY || 0) * DRAG_ROTATE_SENSITIVITY;
+    }
+  }
+
+  function findNearestPoint(x: number, y: number): number {
+    const screen = screenPosRef.current;
+    let best = -1;
+    let bestDist = GRAB_HIT_RADIUS_PX;
+    for (let i = 0; i * 2 + 1 < screen.length; i++) {
+      const d = Math.hypot(screen[i * 2] - x, screen[i * 2 + 1] - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const localX = event.clientX - rect.left;
+    const localY = event.clientY - rect.top;
+    const hit = findNearestPoint(localX, localY);
+    const ps = pointerStateRef.current;
+    ps.downX = event.clientX;
+    ps.downY = event.clientY;
+    ps.curX = event.clientX;
+    ps.curY = event.clientY;
+    ps.moved = false;
+    ps.grabStarted = false;
+    if (hit >= 0) {
+      ps.mode = "drag-point";
+      ps.grabbedIndex = hit;
+      const bgCount = BACKGROUND_POINTS.length;
+      if (hit >= bgCount) {
+        const video = ordered[hit - bgCount];
+        if (video) {
+          // Se marca como "posible clic suprimido" — si termina siendo un
+          // arrastre real (ver handlePointerUp), no se abre el video.
+          suppressClickRef.current.add(video.id);
+        }
+      }
+    } else {
+      ps.mode = "rotate";
+      ps.grabbedIndex = -1;
+    }
+  }
+
+  function handlePointerUp() {
+    const ps = pointerStateRef.current;
+    if (ps.mode === "drag-point" && ps.grabbedIndex >= 0) {
+      const bgCount = BACKGROUND_POINTS.length;
+      const video = ordered[ps.grabbedIndex - bgCount];
+      // Si NO hubo arrastre real, fue un clic normal: se deja que el
+      // onClick del botón abra el video como siempre (no se suprime).
+      if (video && ps.moved) {
+        // El clic sí se suprime — se limpia en un microtask para que el
+        // propio evento "click" (que llega justo después de "pointerup")
+        // ya lo vea puesto.
+        setTimeout(() => suppressClickRef.current.delete(video.id), 0);
+      } else if (video) {
+        suppressClickRef.current.delete(video.id);
+      }
+    }
+    ps.mode = "idle";
+    ps.grabbedIndex = -1;
+    ps.grabStarted = false;
   }
 
   return (
@@ -774,7 +1180,10 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
         pointer.current = { x: 0, y: 0 };
         setHoveredIdState(null);
       }}
-      className="relative h-[70vh] min-h-[560px] w-full overflow-hidden"
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={handlePointerUp}
+      className="relative h-[70vh] min-h-[560px] w-full touch-none overflow-hidden"
     >
       <Canvas
         frameloop={activeId ? "never" : "always"}
@@ -804,6 +1213,11 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
           nodeRefs={nodeRefs}
           pointer={pointer}
           reducedMotion={reducedMotion}
+          zoomRef={zoomRef}
+          dragOffsetRef={dragOffsetRef}
+          pointerStateRef={pointerStateRef}
+          screenPosRef={screenPosRef}
+          container={containerRef.current}
         />
       </Canvas>
 
@@ -813,6 +1227,7 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
         hoveredId={hoveredId}
         setHoveredId={setHoveredId}
         onOpen={(id) => {
+          if (suppressClickRef.current.has(id)) return;
           setHoveredIdState(null);
           setActiveId(id);
         }}
