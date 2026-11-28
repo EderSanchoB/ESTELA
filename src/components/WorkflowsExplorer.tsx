@@ -40,6 +40,27 @@ import WorkflowsPointCloud from "./WorkflowsPointCloud";
  *     nivel muestra ESE nivel más todos los que estén por debajo
  *     (más básicos) — así alguien en Perfil A o Nivel Avanzado puede
  *     seguir viendo los tutoriales básicos que tal vez quiera repasar.
+ *
+ * Actualización (28/11/2026) — Eder, textual: "Además apenas entro a la
+ * pagina de workflows, debería ya estar marcado Arkio, Principiante y
+ * Perfil C. Consecuentemente, si marco perfil C, deben desmarcarse
+ * automaticamente B y A; si marco perfil B, debe marcarse también
+ * perfil C y desmarcarse A; si marco perfil A, se marcan B y C
+ * automáticamente."
+ *
+ * Dos cambios a partir de esto (los mismos para Nivel, por la misma
+ * razón progresiva — no solo para Perfil de PC):
+ *  - Estado inicial: Nivel arranca con "Principiante" marcado y Perfil
+ *    de PC con "C" marcado (antes arrancaban sin ningún chip marcado,
+ *    que técnicamente ya mostraba lo mismo por la regla progresiva de
+ *    abajo, pero no se veía ningún chip marcado al entrar).
+ *  - Clic en un chip de Nivel/Perfil ya NO alterna solo ese chip: fija
+ *    la selección al chip clickeado MÁS todos los más básicos (su
+ *    "prefijo" en el orden), y desmarca los más avanzados — así los
+ *    chips reflejan visualmente la misma regla progresiva que ya
+ *    aplicaba el filtrado (ver passesProgressive/setProgressiveSelection
+ *    más abajo). Clic en el chip que ya es el tope marcado quita el
+ *    filtro por completo (vuelve a "se ven todos").
  */
 
 const NIVEL_ORDER = ["Principiante", "Intermedio", "Avanzado"];
@@ -47,6 +68,8 @@ const NIVEL_ORDER = ["Principiante", "Intermedio", "Avanzado"];
 // Perfil A es equipo alto (ver claude/logica-filtros-workflows.md).
 const PERFIL_ORDER = ["C", "B", "A"];
 const DEFAULT_PROGRAMAS = ["Arkio"];
+const DEFAULT_NIVELES = ["Principiante"];
+const DEFAULT_PERFILES = ["C"];
 
 function sortByOrder(order: string[], values: string[]): string[] {
   return [...values].sort((a, b) => {
@@ -89,6 +112,27 @@ function passesProgressive(order: string[], selected: Set<string>, value: string
     if (rank > maxSelectedRank) maxSelectedRank = rank;
   }
   return valueRank <= maxSelectedRank;
+}
+
+/**
+ * Clic en un chip de Nivel/Perfil de PC (ver el comentario grande de
+ * arriba, actualización 28/11/2026): en vez de alternar solo ESE valor,
+ * fija la selección a "ese valor y todos los más básicos" — el prefijo
+ * completo de `order` hasta ahí — así los chips de abajo se marcan o
+ * desmarcan solos, mostrando en pantalla la misma regla progresiva que
+ * ya aplica passesProgressive al filtrar. Clic en el chip que YA es el
+ * más alto marcado quita el filtro por completo (vuelve a "se ven
+ * todos"), como apagar el interruptor.
+ */
+function setProgressiveSelection(order: string[], current: Set<string>, value: string): Set<string> {
+  let currentTopRank = -1;
+  for (const s of current) {
+    const rank = order.indexOf(s);
+    if (rank > currentTopRank) currentTopRank = rank;
+  }
+  const valueRank = order.indexOf(value);
+  if (current.size > 0 && currentTopRank === valueRank) return new Set();
+  return new Set(order.slice(0, valueRank + 1));
 }
 
 function FilterGroup({
@@ -135,8 +179,8 @@ function FilterGroup({
 export default function WorkflowsExplorer() {
   const data = useWorkflowsData();
   const [programas, setProgramas] = useState<Set<string>>(() => new Set(DEFAULT_PROGRAMAS));
-  const [niveles, setNiveles] = useState<Set<string>>(new Set());
-  const [perfiles, setPerfiles] = useState<Set<string>>(new Set());
+  const [niveles, setNiveles] = useState<Set<string>>(() => new Set(DEFAULT_NIVELES));
+  const [perfiles, setPerfiles] = useState<Set<string>>(() => new Set(DEFAULT_PERFILES));
 
   const programaOptions = useMemo(() => {
     const values = new Set(data.listas?.programa ?? []);
@@ -169,7 +213,9 @@ export default function WorkflowsExplorer() {
   }, [data.videos, programas, niveles, perfiles]);
 
   const hasActiveFilters =
-    !setsEqual(programas, new Set(DEFAULT_PROGRAMAS)) || niveles.size > 0 || perfiles.size > 0;
+    !setsEqual(programas, new Set(DEFAULT_PROGRAMAS)) ||
+    !setsEqual(niveles, new Set(DEFAULT_NIVELES)) ||
+    !setsEqual(perfiles, new Set(DEFAULT_PERFILES));
 
   return (
     <div className="mx-auto w-full max-w-[1600px] px-6 py-16 sm:px-10">
@@ -190,8 +236,8 @@ export default function WorkflowsExplorer() {
             type="button"
             onClick={() => {
               setProgramas(new Set(DEFAULT_PROGRAMAS));
-              setNiveles(new Set());
-              setPerfiles(new Set());
+              setNiveles(new Set(DEFAULT_NIVELES));
+              setPerfiles(new Set(DEFAULT_PERFILES));
             }}
             className="font-mono text-xs uppercase tracking-wide text-neutral-400 underline-offset-4 hover:text-neutral-700 hover:underline"
           >
@@ -211,13 +257,13 @@ export default function WorkflowsExplorer() {
           label="Nivel"
           options={nivelOptions}
           selected={niveles}
-          onToggle={(value) => setNiveles((prev) => toggleInSet(prev, value))}
+          onToggle={(value) => setNiveles((prev) => setProgressiveSelection(NIVEL_ORDER, prev, value))}
         />
         <FilterGroup
           label="Perfil de PC"
           options={perfilOptions}
           selected={perfiles}
-          onToggle={(value) => setPerfiles((prev) => toggleInSet(prev, value))}
+          onToggle={(value) => setPerfiles((prev) => setProgressiveSelection(PERFIL_ORDER, prev, value))}
         />
       </div>
 
