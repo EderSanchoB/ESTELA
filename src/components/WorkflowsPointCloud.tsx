@@ -779,6 +779,18 @@ function Scene({
         // bien — sin esto, los atributos de distancia quedan en su
         // valor por defecto y el patrón no se calcula.
         obj.computeLineDistances();
+        // Three.js cachea en la geometría (_maxInstanceCount) cuántos
+        // segmentos tenía la PRIMERA vez que se dibujó esta misma
+        // instancia de LineSegmentsGeometry, y nunca lo vuelve a calcular
+        // aunque luego le subamos más datos con setPositions — por eso un
+        // recorrido que nace con 1 solo segmento (filtros por defecto) se
+        // queda pegado en "dibujar solo 1" para siempre, aunque el filtro
+        // crezca a 2 o más y los datos sí lleguen a la tarjeta gráfica.
+        // Bug real: https://github.com/mrdoob/three.js/issues (ver
+        // WebGLGeometries de three — solo fija ese número si viene
+        // undefined). Forzamos que se recalcule cada cuadro borrando la
+        // marca cacheada, antes de que el renderer la vuelva a fijar.
+        delete (obj.geometry as unknown as { _maxInstanceCount?: number })._maxInstanceCount;
         obj.visible = true;
       } else {
         obj.visible = false;
@@ -793,6 +805,12 @@ function Scene({
       }
       highlightLines.geometry.setPositions(hp);
       (highlightLines.material as LineMaterial).color.setScalar(HIGHLIGHT_TONE);
+      // Mismo problema de caché que en el bloque de arriba (ver ese
+      // comentario grande): un punto que primero se pasa el mouse con 1
+      // solo enlace de recorrido y luego, en otro cuadro, resulta tener 2
+      // (p. ej. un video de en medio con video antes y después), se queda
+      // mostrando solo el primero sin esto.
+      delete (highlightLines.geometry as unknown as { _maxInstanceCount?: number })._maxInstanceCount;
       highlightLines.visible = true;
     } else {
       highlightLines.visible = false;
