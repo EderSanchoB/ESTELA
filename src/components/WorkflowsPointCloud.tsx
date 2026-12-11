@@ -98,11 +98,14 @@ const FLOW_GOLD_FAR: [number, number, number] = [0.5, 0.361, 0.012];
 // tal, como un círculo o una cápsula". Implementación final: NINGÚN
 // objeto nuevo — el "frente de luz" de cada recorrido se calcula como
 // distancia real recorrida (no pasos) y ese valor mezcla el color dorado
-// de cada vértice de la línea hacia blanco (ver glowByIndex en useFrame);
-// el brillo vive solo en el color por vértice que ya se dibujaba, el
-// grosor/linewidth de la línea no cambia en absoluto.
+// de cada vértice de la línea hacia PULSE_GLOW_COLOR (ver glowByIndex en
+// useFrame); el brillo vive solo en el color por vértice que ya se
+// dibujaba, el grosor/linewidth de la línea no cambia en absoluto.
+// Primero se probó blanco puro; Eder pidió después "en vez de blanco
+// hagámosla naranja" (#FF7000).
 const PULSE_SPEED = 1.1; // unidades de escena por segundo
 const PULSE_GLOW_SIGMA = 0.4; // "ancho" (caída suave tipo gaussiana) de la luz
+const PULSE_GLOW_COLOR: [number, number, number] = [1, 0.439, 0]; // #FF7000
 
 const BG_DOT_RADIUS = 0.024;
 const NODE_IDLE_SIZE = 14;
@@ -853,12 +856,12 @@ function Scene({
       const glowA = glowByIndex.get(a) ?? 0;
       const glowB = glowByIndex.get(b) ?? 0;
       bucket.c.push(
-        ca[0] + (1 - ca[0]) * glowA,
-        ca[1] + (1 - ca[1]) * glowA,
-        ca[2] + (1 - ca[2]) * glowA,
-        cb[0] + (1 - cb[0]) * glowB,
-        cb[1] + (1 - cb[1]) * glowB,
-        cb[2] + (1 - cb[2]) * glowB,
+        ca[0] + (PULSE_GLOW_COLOR[0] - ca[0]) * glowA,
+        ca[1] + (PULSE_GLOW_COLOR[1] - ca[1]) * glowA,
+        ca[2] + (PULSE_GLOW_COLOR[2] - ca[2]) * glowA,
+        cb[0] + (PULSE_GLOW_COLOR[0] - cb[0]) * glowB,
+        cb[1] + (PULSE_GLOW_COLOR[1] - cb[1]) * glowB,
+        cb[2] + (PULSE_GLOW_COLOR[2] - cb[2]) * glowB,
       );
     }
     (Object.keys(flowBuckets) as (keyof typeof flowBuckets)[]).forEach((key) => {
