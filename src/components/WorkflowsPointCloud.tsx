@@ -962,27 +962,42 @@ type GlassTone = "light" | "dark";
  */
 function glassStyle(tone: GlassTone): React.CSSProperties {
   const light = tone === "light";
+  // Eder: "no se ve el efecto" — sobre una página blanca lisa, blur +
+  // relleno casi blanco es indistinguible del fondo (no hay nada detrás
+  // que desenfocar, y un blanco translúcido sobre blanco sigue siendo
+  // blanco). Para que el "vidrio" se note hace falta: un relleno con un
+  // tinte gris-azulado (no blanco puro), un borde MUY sutil que de verdad
+  // separe el panel del blanco de la página (sin esto literalmente no
+  // hay forma de ver dónde termina el panel) y una sombra bien visible
+  // debajo para que se sienta despegado — el realce interno sigue
+  // simulando el canto que capta luz.
   return {
     background: light
-      ? "linear-gradient(135deg, rgba(255,255,255,0.78) 0%, rgba(255,255,255,0.38) 55%, rgba(255,255,255,0.56) 100%)"
-      : "linear-gradient(135deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.04) 55%, rgba(255,255,255,0.12) 100%)",
-    backdropFilter: "blur(22px)",
-    WebkitBackdropFilter: "blur(22px)",
+      ? "linear-gradient(135deg, rgba(255,255,255,0.7) 0%, rgba(214,220,232,0.4) 55%, rgba(255,255,255,0.6) 100%)"
+      : "linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.06) 55%, rgba(255,255,255,0.16) 100%)",
+    backdropFilter: "blur(18px) saturate(160%)",
+    WebkitBackdropFilter: "blur(18px) saturate(160%)",
+    border: light ? "1px solid rgba(17,24,39,0.09)" : "1px solid rgba(255,255,255,0.16)",
     boxShadow: light
-      ? "0 16px 40px rgba(0,0,0,0.14), inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -1px 0 rgba(255,255,255,0.2)"
-      : "0 16px 40px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.25), inset 0 -1px 0 rgba(255,255,255,0.05)",
+      ? "0 24px 60px -16px rgba(20,20,35,0.35), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(170,178,200,0.35)"
+      : "0 24px 60px -16px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.3), inset 0 -1px 0 rgba(255,255,255,0.05)",
   };
 }
 
 /** El brillo diagonal del vidrio (la franja clara que cruza el panel en la referencia de Eder). */
-function GlassSheen() {
+function GlassSheen({ tone }: { tone: GlassTone }) {
+  // Sin mix-blend-mode: sobre un relleno casi blanco, "overlay" con un
+  // degradado blanco no cambia casi nada (blanco sobre blanco). Un
+  // degradado blanco normal (sin blend) sí se nota, con menos opacidad
+  // en el panel claro (ya tiene poco contraste de por sí) que en el
+  // oscuro.
+  const peak = tone === "light" ? 0.5 : 0.22;
   return (
     <span
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 rounded-3xl"
       style={{
-        background: "linear-gradient(118deg, transparent 28%, rgba(255,255,255,0.5) 46%, transparent 64%)",
-        mixBlendMode: "overlay",
+        background: `linear-gradient(118deg, transparent 25%, rgba(255,255,255,${peak}) 46%, transparent 67%)`,
       }}
     />
   );
@@ -1049,7 +1064,7 @@ function LegendPanel({
           className="relative pointer-events-auto flex h-full flex-col gap-5 overflow-y-auto rounded-3xl p-5 text-neutral-900"
           style={{ width, ...glassStyle("light") }}
         >
-          <GlassSheen />
+          <GlassSheen tone="light" />
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-neutral-400">
               Simbología
@@ -1138,7 +1153,7 @@ function VideoInfoPanel({ video }: { video: WorkflowVideo }) {
         className="relative pointer-events-auto flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl p-6 text-white"
         style={glassStyle("dark")}
       >
-        <GlassSheen />
+        <GlassSheen tone="dark" />
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
             Paso {pad2(video.paso)}
