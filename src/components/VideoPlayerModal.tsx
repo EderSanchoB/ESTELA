@@ -94,10 +94,6 @@ export default function VideoPlayerModal({
 
   if (!video) return null;
 
-  const meta = [video.programa, video.nivel, video.perfilPc ? `Perfil ${video.perfilPc}` : ""]
-    .filter(Boolean)
-    .join(" · ");
-
   return createPortal(
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-neutral-950/70 p-4 backdrop-blur-md sm:p-8"
@@ -147,17 +143,10 @@ export default function VideoPlayerModal({
             <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-white/50">
               Paso {pad2(video.paso)}
               {flow.length > 1 ? ` de ${pad2(flow.length)}` : ""}
-              {meta ? ` · ${meta}` : ""}
-              {video.duracionMin > 0 ? ` · ${video.duracionMin} min` : ""}
             </p>
             <h2 id="video-player-title" className="mt-2 font-display text-xl font-semibold leading-snug sm:text-2xl">
               {cleanTitle(video.titulo)}
             </h2>
-            {video.descripcion && (
-              <p className="mt-2 max-w-2xl font-sans text-sm font-light leading-relaxed text-white/70">
-                {video.descripcion}
-              </p>
-            )}
           </div>
 
           {(prev || next) && (

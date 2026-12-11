@@ -950,6 +950,44 @@ function Scene({
 // z-index más alto que el del modal (z-[100]): si no, el fondo oscuro del
 // modal lo taparía por completo.
 
+type GlassTone = "light" | "dark";
+
+/**
+ * Estilo "vidrio" (pedido 11/12/2026, segunda ronda — Eder mandó una
+ * imagen de referencia: "me refería a un efecto similar a este, es como
+ * si fuera un vidrio con blur", con un brillo diagonal y un canto que
+ * capta luz). Gradiente diagonal + blur + un realce interno sutil que
+ * simula el canto del vidrio (no es un borde de UI plano: es luz) + una
+ * sombra suave para que el panel se sienta despegado de la página.
+ */
+function glassStyle(tone: GlassTone): React.CSSProperties {
+  const light = tone === "light";
+  return {
+    background: light
+      ? "linear-gradient(135deg, rgba(255,255,255,0.78) 0%, rgba(255,255,255,0.38) 55%, rgba(255,255,255,0.56) 100%)"
+      : "linear-gradient(135deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.04) 55%, rgba(255,255,255,0.12) 100%)",
+    backdropFilter: "blur(22px)",
+    WebkitBackdropFilter: "blur(22px)",
+    boxShadow: light
+      ? "0 16px 40px rgba(0,0,0,0.14), inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -1px 0 rgba(255,255,255,0.2)"
+      : "0 16px 40px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.25), inset 0 -1px 0 rgba(255,255,255,0.05)",
+  };
+}
+
+/** El brillo diagonal del vidrio (la franja clara que cruza el panel en la referencia de Eder). */
+function GlassSheen() {
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 rounded-3xl"
+      style={{
+        background: "linear-gradient(118deg, transparent 28%, rgba(255,255,255,0.5) 46%, transparent 64%)",
+        mixBlendMode: "overlay",
+      }}
+    />
+  );
+}
+
 /** Icono pequeño de la forma de un punto (ver NODE_SHAPE_BY_NIVEL), para la leyenda y el panel de info. */
 function ShapeIcon({
   shape,
@@ -1008,14 +1046,10 @@ function LegendPanel({
         style={{ width: open ? width : 0, opacity: open ? 1 : 0 }}
       >
         <div
-          className="pointer-events-auto flex h-full flex-col gap-5 overflow-y-auto rounded-3xl p-5 text-neutral-900"
-          style={{
-            width,
-            background: "rgba(255,255,255,0.6)",
-            backdropFilter: "blur(20px)",
-            WebkitBackdropFilter: "blur(20px)",
-          }}
+          className="relative pointer-events-auto flex h-full flex-col gap-5 overflow-y-auto rounded-3xl p-5 text-neutral-900"
+          style={{ width, ...glassStyle("light") }}
         >
+          <GlassSheen />
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-neutral-400">
               Simbología
@@ -1058,11 +1092,7 @@ function LegendPanel({
         aria-label={open ? "Ocultar la leyenda" : "Mostrar la leyenda"}
         aria-expanded={open}
         className="pointer-events-auto my-auto flex h-9 w-6 shrink-0 items-center justify-center self-center rounded-full text-neutral-500 transition-colors hover:text-neutral-900"
-        style={{
-          background: "rgba(255,255,255,0.6)",
-          backdropFilter: "blur(20px)",
-          WebkitBackdropFilter: "blur(20px)",
-        }}
+        style={glassStyle("light")}
       >
         <svg
           viewBox="0 0 24 24"
@@ -1105,13 +1135,10 @@ function VideoInfoPanel({ video }: { video: WorkflowVideo }) {
   return createPortal(
     <div className="pointer-events-none fixed inset-y-6 right-4 z-[110] hidden w-[300px] xl:flex 2xl:right-8">
       <div
-        className="pointer-events-auto flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl p-6 text-white"
-        style={{
-          background: "rgba(20,20,20,0.45)",
-          backdropFilter: "blur(22px)",
-          WebkitBackdropFilter: "blur(22px)",
-        }}
+        className="relative pointer-events-auto flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl p-6 text-white"
+        style={glassStyle("dark")}
       >
+        <GlassSheen />
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
             Paso {pad2(video.paso)}
