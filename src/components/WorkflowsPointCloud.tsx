@@ -134,6 +134,7 @@ const NIVEL_LEGEND: { shape: NodeShape; label: string }[] = [
 const PERFIL_LEGEND_ORDER = ["C", "B", "A"];
 const LEGEND_WIDTH = 248;
 const LEGEND_WIDTH_COMPACT = 208;
+const LEGEND_COLLAPSED_WIDTH = 48;
 
 const LABEL_MAX_CHARS = 40;
 const LABEL_MAX_CHARS_COMPACT = 24;
@@ -962,25 +963,22 @@ type GlassTone = "light" | "dark";
  */
 function glassStyle(tone: GlassTone): React.CSSProperties {
   const light = tone === "light";
-  // Eder: "no se ve el efecto" — sobre una página blanca lisa, blur +
-  // relleno casi blanco es indistinguible del fondo (no hay nada detrás
-  // que desenfocar, y un blanco translúcido sobre blanco sigue siendo
-  // blanco). Para que el "vidrio" se note hace falta: un relleno con un
-  // tinte gris-azulado (no blanco puro), un borde MUY sutil que de verdad
-  // separe el panel del blanco de la página (sin esto literalmente no
-  // hay forma de ver dónde termina el panel) y una sombra bien visible
-  // debajo para que se sienta despegado — el realce interno sigue
-  // simulando el canto que capta luz.
+  // Eder (ronda 3): "quiero que sea un poco más transparente (sin quitar
+  // el blur), las líneas parece que las tapa completamente y deberían
+  // verse pero en blur" — se baja la opacidad del relleno y de los
+  // realces internos a la mitad aprox., manteniendo el mismo blur (18px)
+  // y el mismo borde/sombra para que el panel se siga notando sobre el
+  // blanco de la página.
   return {
     background: light
-      ? "linear-gradient(135deg, rgba(255,255,255,0.7) 0%, rgba(214,220,232,0.4) 55%, rgba(255,255,255,0.6) 100%)"
-      : "linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.06) 55%, rgba(255,255,255,0.16) 100%)",
+      ? "linear-gradient(135deg, rgba(255,255,255,0.38) 0%, rgba(214,220,232,0.2) 55%, rgba(255,255,255,0.32) 100%)"
+      : "linear-gradient(135deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.04) 55%, rgba(255,255,255,0.12) 100%)",
     backdropFilter: "blur(18px) saturate(160%)",
     WebkitBackdropFilter: "blur(18px) saturate(160%)",
-    border: light ? "1px solid rgba(17,24,39,0.09)" : "1px solid rgba(255,255,255,0.16)",
+    border: light ? "1px solid rgba(17,24,39,0.09)" : "1px solid rgba(255,255,255,0.14)",
     boxShadow: light
-      ? "0 24px 60px -16px rgba(20,20,35,0.35), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -1px 0 rgba(170,178,200,0.35)"
-      : "0 24px 60px -16px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.3), inset 0 -1px 0 rgba(255,255,255,0.05)",
+      ? "0 24px 60px -16px rgba(20,20,35,0.3), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 -1px 0 rgba(170,178,200,0.2)"
+      : "0 24px 60px -16px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(255,255,255,0.04)",
   };
 }
 
@@ -990,16 +988,52 @@ function GlassSheen({ tone }: { tone: GlassTone }) {
   // degradado blanco no cambia casi nada (blanco sobre blanco). Un
   // degradado blanco normal (sin blend) sí se nota, con menos opacidad
   // en el panel claro (ya tiene poco contraste de por sí) que en el
-  // oscuro.
-  const peak = tone === "light" ? 0.5 : 0.22;
+  // oscuro. Opacidades bajadas junto con glassStyle (ronda 3) para que
+  // el brillo no vuelva a tapar lo que hay detrás.
+  const peak = tone === "light" ? 0.32 : 0.16;
   return (
     <span
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 rounded-3xl"
+      className="pointer-events-none absolute inset-0"
       style={{
         background: `linear-gradient(118deg, transparent 25%, rgba(255,255,255,${peak}) 46%, transparent 67%)`,
       }}
     />
+  );
+}
+
+/**
+ * Tarjeta de vidrio reutilizable (LegendPanel y VideoInfoPanel). Separa el
+ * efecto en 3 capas apiladas en vez de una sola:
+ * 1. Capa de sombra (sin blur, sin recorte) — así el box-shadow no queda
+ *    cortado por el overflow:hidden de la capa 2.
+ * 2. Capa de relleno/blur con `overflow: hidden` — Eder (ronda 3): "abajo
+ *    del cuadro se ven unas esquinas extrañas justo donde están
+ *    redondeadas" es el bug conocido de Chrome/Safari donde
+ *    backdrop-filter no se recorta bien a un border-radius; forzar
+ *    overflow:hidden en la MISMA capa que tiene el blur es el arreglo.
+ * 3. Capa de contenido (encima, transparente, con su propio scroll).
+ */
+function GlassCard({
+  tone,
+  width,
+  className = "",
+  children,
+}: {
+  tone: GlassTone;
+  width: number | string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const { boxShadow, ...fillStyle } = glassStyle(tone);
+  return (
+    <div className={`relative h-full ${className}`} style={{ width }}>
+      <div className="pointer-events-none absolute inset-0 rounded-3xl" style={{ boxShadow }} />
+      <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl" style={fillStyle}>
+        <GlassSheen tone={tone} />
+      </div>
+      <div className="relative h-full">{children}</div>
+    </div>
   );
 }
 
@@ -1054,17 +1088,48 @@ function LegendPanel({
 
   const width = compact ? LEGEND_WIDTH_COMPACT : LEGEND_WIDTH;
 
+  // Eder (ronda 3): "la flecha para guardar el cuadro debe estar dentro
+  // del cuadro" — antes la flecha era un botón separado al lado del
+  // panel (con un hueco visible entre los dos, se veía flotando aparte).
+  // Ahora es un solo GlassCard cuyo ancho anima entre LEGEND_COLLAPSED_WIDTH
+  // y el ancho completo, con el botón de toggle siempre dentro de esa
+  // misma tarjeta (arriba a la derecha) — así nunca hay un segundo
+  // elemento flotando afuera, ni cuando está abierto ni cuando está
+  // cerrado (la tarjeta angosta de 48px sigue mostrando el botón).
   return (
-    <div className="pointer-events-none absolute inset-y-4 left-3 z-20 flex items-stretch sm:inset-y-6 sm:left-4">
-      <div
-        className="overflow-hidden transition-[width,opacity] duration-300 ease-out"
-        style={{ width: open ? width : 0, opacity: open ? 1 : 0 }}
+    <div className="pointer-events-none absolute inset-y-4 left-3 z-20 sm:inset-y-6 sm:left-4">
+      <GlassCard
+        tone="light"
+        width={open ? width : LEGEND_COLLAPSED_WIDTH}
+        className="pointer-events-auto text-neutral-900 transition-[width] duration-300 ease-out"
       >
-        <div
-          className="relative pointer-events-auto flex h-full flex-col gap-5 overflow-y-auto rounded-3xl p-5 text-neutral-900"
-          style={{ width, ...glassStyle("light") }}
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-label={open ? "Ocultar la leyenda" : "Mostrar la leyenda"}
+          aria-expanded={open}
+          className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-black/5 hover:text-neutral-700"
         >
-          <GlassSheen tone="light" />
+          <svg
+            viewBox="0 0 24 24"
+            width="12"
+            height="12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            style={{ transform: open ? "rotate(180deg)" : "none" }}
+          >
+            <polyline points="9,6 15,12 9,18" />
+          </svg>
+        </button>
+
+        <div
+          className="flex h-full flex-col gap-5 overflow-y-auto p-5 pr-10 transition-opacity duration-200"
+          style={{ opacity: open ? 1 : 0, pointerEvents: open ? "auto" : "none" }}
+        >
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-neutral-400">
               Simbología
@@ -1099,31 +1164,7 @@ function LegendPanel({
             </div>
           )}
         </div>
-      </div>
-
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-label={open ? "Ocultar la leyenda" : "Mostrar la leyenda"}
-        aria-expanded={open}
-        className="pointer-events-auto my-auto flex h-9 w-6 shrink-0 items-center justify-center self-center rounded-full text-neutral-500 transition-colors hover:text-neutral-900"
-        style={glassStyle("light")}
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="12"
-          height="12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-          style={{ transform: open ? "rotate(180deg)" : "none" }}
-        >
-          <polyline points="9,6 15,12 9,18" />
-        </svg>
-      </button>
+      </GlassCard>
     </div>
   );
 }
@@ -1149,42 +1190,40 @@ function VideoInfoPanel({ video }: { video: WorkflowVideo }) {
 
   return createPortal(
     <div className="pointer-events-none fixed inset-y-6 right-4 z-[110] hidden w-[300px] xl:flex 2xl:right-8">
-      <div
-        className="relative pointer-events-auto flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl p-6 text-white"
-        style={glassStyle("dark")}
-      >
-        <GlassSheen tone="dark" />
-        <div>
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
-            Paso {pad2(video.paso)}
-            {meta ? ` · ${meta}` : ""}
-          </p>
-          <h3 className="mt-2 flex items-start gap-2 font-display text-lg font-semibold leading-snug">
-            <span className="mt-1.5">
-              <ShapeIcon shape={shape} size={9} className="bg-white" />
-            </span>
-            {cleanTitle(video.titulo) || video.id}
-          </h3>
-          {video.duracionMin > 0 && (
-            <p className="mt-1 font-sans text-xs text-white/50">{video.duracionMin} min</p>
+      <GlassCard tone="dark" width="100%" className="pointer-events-auto text-white">
+        <div className="flex h-full flex-col gap-5 overflow-y-auto p-6">
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
+              Paso {pad2(video.paso)}
+              {meta ? ` · ${meta}` : ""}
+            </p>
+            <h3 className="mt-2 flex items-start gap-2 font-display text-lg font-semibold leading-snug">
+              <span className="mt-1.5">
+                <ShapeIcon shape={shape} size={9} className="bg-white" />
+              </span>
+              {cleanTitle(video.titulo) || video.id}
+            </h3>
+            {video.duracionMin > 0 && (
+              <p className="mt-1 font-sans text-xs text-white/50">{video.duracionMin} min</p>
+            )}
+          </div>
+
+          {video.descripcion && (
+            <p className="font-sans text-sm font-light leading-relaxed text-white/70">
+              {video.descripcion}
+            </p>
           )}
-        </div>
 
-        {video.descripcion && (
-          <p className="font-sans text-sm font-light leading-relaxed text-white/70">
-            {video.descripcion}
-          </p>
-        )}
-
-        <div>
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
-            Plantillas y archivos descargables
-          </p>
-          <p className="mt-2 font-sans text-xs leading-relaxed text-white/40">
-            Próximamente vas a poder descargar acá las plantillas y los archivos de este paso.
-          </p>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
+              Plantillas y archivos descargables
+            </p>
+            <p className="mt-2 font-sans text-xs leading-relaxed text-white/40">
+              Próximamente vas a poder descargar acá las plantillas y los archivos de este paso.
+            </p>
+          </div>
         </div>
-      </div>
+      </GlassCard>
     </div>,
     document.body,
   );
