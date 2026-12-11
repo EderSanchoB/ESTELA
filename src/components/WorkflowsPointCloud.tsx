@@ -101,6 +101,19 @@ const FLOW_GOLD_FAR: [number, number, number] = [0.5, 0.361, 0.012];
 const BG_DOT_RADIUS = 0.024;
 const NODE_IDLE_SIZE = 14;
 const NODE_HOVER_SIZE = 84;
+// Forma del punto de cada video según su Nivel (pedido 11/12/2026, ver el
+// comentario grande junto a nivelKey): básico = círculo (como ya estaba),
+// intermedio = triángulo, avanzado = cuadrado. Mismo tamaño idle/hover
+// para los tres — lo único que cambia es la forma, no el tamaño.
+type NodeShape = "circle" | "triangle" | "square";
+const NODE_SHAPE_BY_NIVEL: Record<string, NodeShape> = {
+  principiante: "circle",
+  intermedio: "triangle",
+  avanzado: "square",
+};
+function nodeShapeFor(nivel: string | undefined): NodeShape {
+  return NODE_SHAPE_BY_NIVEL[nivelKey(nivel)] ?? "circle";
+}
 const LABEL_MAX_CHARS = 40;
 const LABEL_MAX_CHARS_COMPACT = 24;
 // Por debajo de esta proporción ancho/alto (celular vertical) la figura
@@ -147,12 +160,16 @@ const STRETCH_PROPAGATION = 0.55;
 // (propia posición de reposo + el estiramiento heredado de sus vecinos).
 const RELAX_SPEED = 7;
 
-// --- Resaltado de enlaces por nivel (pedido 7) -----------------------------
-const NIVEL_DASH: Record<string, { dashed: boolean; dashSize: number; gapSize: number }> = {
-  principiante: { dashed: false, dashSize: 1, gapSize: 0 },
-  intermedio: { dashed: true, dashSize: 0.14, gapSize: 0.09 },
-  avanzado: { dashed: true, dashSize: 0.035, gapSize: 0.075 },
-};
+// --- Nivel: antes patrón de guiones en la línea, ahora forma del punto ----
+// Pedido 7 (histórico): Principiante=sólida, Intermedio=dashed,
+// Avanzado=punteada en la línea del recorrido. Eder (11/12/2026): "quiero
+// que eliminemos este sistema de momento y ahora diferenciemos los
+// niveles de los videos en los mismos puntos... básico los mismos puntos
+// que ya tenemos (círculo)... intermedio triángulos pequeñitos que se
+// expanden... avanzado cuadraditos... del mismo tamaño del punto, pero
+// que se hacen más grandes". El patrón de guiones se quitó (ver
+// `flowLines`, una sola línea sólida); la forma por Nivel vive ahora en
+// `VideoNodes` (ver NODE_SHAPE_BY_NIVEL más abajo).
 function nivelKey(nivel: string | undefined): string {
   return (nivel || "").trim().toLowerCase();
 }
@@ -548,28 +565,16 @@ function Scene({
     return new THREE.LineSegments(geometry, material);
   }, [topology]);
 
-  // Recorrido de cada flujo, separado en 3 "baldes" según el Nivel del
-  // video (Principiante=sólida, Intermedio=dashed, Avanzado=punteada) —
-  // un LineMaterial solo puede tener UN patrón de guiones, así que cada
-  // estilo necesita su propia geometría + material.
-  const flowBuckets = useMemo(() => {
-    const make = (dashed: boolean, dashSize: number, gapSize: number) => {
-      const geometry = new LineSegmentsGeometry();
-      const material = new LineMaterial({
-        linewidth: 2.2,
-        vertexColors: true,
-        dashed,
-        dashScale: 1,
-        dashSize,
-        gapSize,
-      });
-      return new LineSegments2(geometry, material);
-    };
-    return {
-      principiante: make(false, 1, 0),
-      intermedio: make(true, NIVEL_DASH.intermedio.dashSize, NIVEL_DASH.intermedio.gapSize),
-      avanzado: make(true, NIVEL_DASH.avanzado.dashSize, NIVEL_DASH.avanzado.gapSize),
-    };
+  // Recorrido de cada flujo: una sola línea sólida gruesa (dorada, ver
+  // FLOW_GOLD_NEAR/FAR). Antes había 3 "baldes" con un patrón de guiones
+  // distinto por Nivel (Principiante=sólida, Intermedio=dashed,
+  // Avanzado=punteada); Eder pidió quitar ese sistema y diferenciar el
+  // Nivel por la FORMA del punto en vez de por el estilo de la línea (ver
+  // nodeShapeFor/NODE_SHAPE_BY_NIVEL en VideoNodes).
+  const flowLines = useMemo(() => {
+    const geometry = new LineSegmentsGeometry();
+    const material = new LineMaterial({ linewidth: 2.2, vertexColors: true });
+    return new LineSegments2(geometry, material);
   }, []);
 
   // Línea de resalte (enlaces directos del punto bajo el mouse/presionado)
@@ -589,11 +594,9 @@ function Scene({
   }, [meshLines]);
 
   useEffect(() => () => {
-    Object.values(flowBuckets).forEach((obj) => {
-      obj.geometry.dispose();
-      obj.material.dispose();
-    });
-  }, [flowBuckets]);
+    flowLines.geometry.dispose();
+    flowLines.material.dispose();
+  }, [flowLines]);
 
   useEffect(() => () => {
     highlightLines.geometry.dispose();
@@ -601,9 +604,9 @@ function Scene({
   }, [highlightLines]);
 
   useEffect(() => {
-    Object.values(flowBuckets).forEach((obj) => obj.material.resolution.set(size.width, size.height));
+    flowLines.material.resolution.set(size.width, size.height);
     highlightLines.material.resolution.set(size.width, size.height);
-  }, [flowBuckets, highlightLines, size]);
+  }, [flowLines, highlightLines, size]);
 
   const scratch = useMemo(
     () => ({
@@ -781,50 +784,37 @@ function Scene({
     col.needsUpdate = true;
     meshLines.geometry.computeBoundingSphere();
 
-    // Recorridos (líneas gruesas), repartidos en el balde de su Nivel.
-    const byBucket: Record<string, { p: number[]; c: number[] }> = {
-      principiante: { p: [], c: [] },
-      intermedio: { p: [], c: [] },
-      avanzado: { p: [], c: [] },
-    };
+    // Recorridos (línea gruesa única, dorada).
+    const flowP: number[] = [];
+    const flowC: number[] = [];
     for (const [a, b] of topology.flowEdges) {
-      const video = ordered[b - bgCount] ?? ordered[a - bgCount];
-      const key = nivelKey(video?.nivel);
-      const bucket = byBucket[key] ?? byBucket.principiante;
       const pa = all[a];
       const pb = all[b];
-      bucket.p.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
+      flowP.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
       const ca = toneColor(FLOW_GOLD_NEAR, FLOW_GOLD_FAR, depth[a]);
       const cb = toneColor(FLOW_GOLD_NEAR, FLOW_GOLD_FAR, depth[b]);
-      bucket.c.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2]);
+      flowC.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2]);
     }
-    (Object.keys(flowBuckets) as (keyof typeof flowBuckets)[]).forEach((key) => {
-      const obj = flowBuckets[key];
-      const data = byBucket[key];
-      if (data.p.length > 0) {
-        obj.geometry.setPositions(data.p);
-        obj.geometry.setColors(data.c);
-        // Requerido para que el patrón de guiones/puntos (dashed) se vea
-        // bien — sin esto, los atributos de distancia quedan en su
-        // valor por defecto y el patrón no se calcula.
-        obj.computeLineDistances();
-        // Three.js cachea en la geometría (_maxInstanceCount) cuántos
-        // segmentos tenía la PRIMERA vez que se dibujó esta misma
-        // instancia de LineSegmentsGeometry, y nunca lo vuelve a calcular
-        // aunque luego le subamos más datos con setPositions — por eso un
-        // recorrido que nace con 1 solo segmento (filtros por defecto) se
-        // queda pegado en "dibujar solo 1" para siempre, aunque el filtro
-        // crezca a 2 o más y los datos sí lleguen a la tarjeta gráfica.
-        // Bug real: https://github.com/mrdoob/three.js/issues (ver
-        // WebGLGeometries de three — solo fija ese número si viene
-        // undefined). Forzamos que se recalcule cada cuadro borrando la
-        // marca cacheada, antes de que el renderer la vuelva a fijar.
-        delete (obj.geometry as unknown as { _maxInstanceCount?: number })._maxInstanceCount;
-        obj.visible = true;
-      } else {
-        obj.visible = false;
-      }
-    });
+    if (flowP.length > 0) {
+      flowLines.geometry.setPositions(flowP);
+      flowLines.geometry.setColors(flowC);
+      flowLines.computeLineDistances();
+      // Three.js cachea en la geometría (_maxInstanceCount) cuántos
+      // segmentos tenía la PRIMERA vez que se dibujó esta misma instancia
+      // de LineSegmentsGeometry, y nunca lo vuelve a calcular aunque luego
+      // le subamos más datos con setPositions — por eso un recorrido que
+      // nace con 1 solo segmento (filtros por defecto) se queda pegado en
+      // "dibujar solo 1" para siempre, aunque el filtro crezca a 2 o más y
+      // los datos sí lleguen a la tarjeta gráfica. Bug real:
+      // https://github.com/mrdoob/three.js/issues (ver WebGLGeometries de
+      // three — solo fija ese número si viene undefined). Forzamos que se
+      // recalcule cada cuadro borrando la marca cacheada, antes de que el
+      // renderer la vuelva a fijar.
+      delete (flowLines.geometry as unknown as { _maxInstanceCount?: number })._maxInstanceCount;
+      flowLines.visible = true;
+    } else {
+      flowLines.visible = false;
+    }
 
     // Resalte de enlaces del punto bajo el mouse.
     if (highlightEdges.length > 0) {
@@ -914,9 +904,7 @@ function Scene({
       <group ref={outerRef} rotation={[0, 0, vertical ? -Math.PI / 2 : 0]}>
       <group ref={rootRef}>
         <primitive object={meshLines} />
-        <primitive object={flowBuckets.principiante} />
-        <primitive object={flowBuckets.intermedio} />
-        <primitive object={flowBuckets.avanzado} />
+        <primitive object={flowLines} />
         <primitive object={highlightLines} />
         <instancedMesh ref={dotsRef} args={[undefined, undefined, bgCount]} frustumCulled={false}>
           <sphereGeometry args={[BG_DOT_RADIUS, 10, 10]} />
@@ -951,6 +939,7 @@ function VideoNodes({
       {ordered.map((video) => {
         const isHovered = video.id === hoveredId;
         const nodeSize = isHovered ? NODE_HOVER_SIZE : NODE_IDLE_SIZE;
+        const shape = nodeShapeFor(video.nivel);
         const register = (key: keyof NodeRefs) => (el: HTMLDivElement | HTMLButtonElement | null) => {
           const entry = nodeRefs.current.get(video.id) ?? { wrap: null, dot: null, side: null };
           nodeRefs.current.set(video.id, Object.assign(entry, { [key]: el }));
@@ -972,11 +961,15 @@ function VideoNodes({
               onFocus={() => setHoveredId(() => video.id)}
               onBlur={() => setHoveredId((id) => (id === video.id ? null : id))}
               onClick={() => onOpen(video.id)}
-              className="pointer-events-auto absolute left-0 top-0 flex items-center justify-center overflow-hidden rounded-full border-2 bg-neutral-900 shadow-[0_0_0_6px_rgba(0,0,0,0.05)] transition-[width,height] duration-300 ease-out"
+              className={`pointer-events-auto absolute left-0 top-0 flex items-center justify-center overflow-hidden border-2 bg-neutral-900 shadow-[0_0_0_6px_rgba(0,0,0,0.05)] transition-[width,height] duration-300 ease-out ${shape === "circle" ? "rounded-full" : "rounded-none"}`}
               style={{
                 width: nodeSize,
                 height: nodeSize,
                 transform: "translate(-50%, -50%)",
+                // Triángulo: se recorta el botón entero (fondo, borde,
+                // miniatura) a esta forma; círculo y cuadrado no necesitan
+                // clip-path (border-radius o esquinas rectas ya alcanza).
+                ...(shape === "triangle" ? { clipPath: "polygon(50% 0%, 0% 100%, 100% 100%)" } : {}),
                 ...(isHovered ? { backgroundColor: "#0a0a0a", borderColor: "#0a0a0a" } : {}),
               }}
             >
