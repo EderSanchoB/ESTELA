@@ -88,24 +88,15 @@ const LABEL_TONE: [number, number] = [0.07, 0.48];
 const FLOW_GOLD_NEAR: [number, number, number] = [1, 0.722, 0.024]; // #FFB806
 const FLOW_GOLD_FAR: [number, number, number] = [0.5, 0.361, 0.012];
 
-// --- "Luz" que recorre cada recorrido (pedido 11/12/2026, reformulado) ----
-// Primer intento: una esfera (núcleo + halo) viajando por la línea — Eder
-// lo rechazó: "no es un círculo que va y que recorre todas las líneas...
-// quiero que simplemente se vea como una luz blanca pasando por cada una
-// de las líneas hasta llegar al final. Pero esa luz no hace que la línea
-// sea ni más gruesa ni nada. Nada más es que va pasando una luz blanca.
-// Puede verse un poquito como un destello, pero no es un elemento como
-// tal, como un círculo o una cápsula". Implementación final: NINGÚN
-// objeto nuevo — el "frente de luz" de cada recorrido se calcula como
-// distancia real recorrida (no pasos) y ese valor mezcla el color dorado
-// de cada vértice de la línea hacia PULSE_GLOW_COLOR (ver glowByIndex en
-// useFrame); el brillo vive solo en el color por vértice que ya se
-// dibujaba, el grosor/linewidth de la línea no cambia en absoluto.
-// Primero se probó blanco puro; Eder pidió después "en vez de blanco
-// hagámosla naranja" (#FF7000).
-const PULSE_SPEED = 1.1; // unidades de escena por segundo
-const PULSE_GLOW_SIGMA = 0.4; // "ancho" (caída suave tipo gaussiana) de la luz
-const PULSE_GLOW_COLOR: [number, number, number] = [1, 0.439, 0]; // #FF7000
+// --- "Luz" que recorre cada recorrido: intentada y retirada (11/12/2026) --
+// Se probaron dos versiones (una esfera viajando por la línea, luego un
+// brillo mezclado en el color por vértice de la línea, primero blanco y
+// luego naranja #FF7000) pero Eder, viendo esta segunda versión en el
+// sitio real: "Olvidalo, ni siquiera se ve, quitemoslo". Se quitó por
+// completo — el código de ambos intentos queda en el historial de git
+// (commits f5d1d51, 8b14bbd, 4362b5f, ce27dae) por si se retoma con otro
+// enfoque más adelante. Los recorridos quedan solo con su color dorado
+// fijo (FLOW_GOLD_NEAR/FAR), sin ninguna animación encima.
 
 const BG_DOT_RADIUS = 0.024;
 const NODE_IDLE_SIZE = 14;
@@ -508,29 +499,10 @@ function Scene({
   const rootRef = useRef<THREE.Group>(null);
   const vertical = size.width / Math.max(size.height, 1) < VERTICAL_ASPECT;
   const dotsRef = useRef<THREE.InstancedMesh>(null);
-  const pulseClock = useRef(0);
   const swayClock = useRef(0);
   const tilt = useRef({ x: 0, y: 0 });
   const baseDistanceRef = useRef(12);
   const bgCount = BACKGROUND_POINTS.length;
-
-  // Cada flujo visible, como tramo contiguo de índices absolutos (fondo +
-  // video), para calcular por dónde va la "luz" de cada recorrido — mismo
-  // criterio de agrupación que usa buildTopology para armar flowEdges
-  // (pasos consecutivos del mismo flujo dentro de `ordered`).
-  const flujoGroups = useMemo(() => {
-    const groups: { flujo: string; indices: number[] }[] = [];
-    ordered.forEach((v, i) => {
-      const idx = bgCount + i;
-      const last = groups[groups.length - 1];
-      if (last && last.flujo === v.flujo) {
-        last.indices.push(idx);
-      } else {
-        groups.push({ flujo: v.flujo, indices: [idx] });
-      }
-    });
-    return groups.filter((g) => g.indices.length >= 2);
-  }, [ordered, bgCount]);
 
   // --- Posiciones simuladas de TODOS los puntos (fondo + video) ----------
   // Lo que se "dibuja" cada cuadro es una mezcla de la posición de reposo
@@ -809,35 +781,6 @@ function Scene({
     col.needsUpdate = true;
     meshLines.geometry.computeBoundingSphere();
 
-    // "Luz" que recorre cada recorrido visible: NO es un objeto aparte, es
-    // solo un número por punto (0 = color dorado normal, 1 = blanco) según
-    // qué tan cerca está ese punto del "frente de luz" que avanza por SU
-    // recorrido — en distancia real ya con la física/arrastre aplicados
-    // (`all`), no en cantidad de pasos. Ver PULSE_SPEED/PULSE_GLOW_SIGMA.
-    pulseClock.current += dt;
-    const glowByIndex = new Map<number, number>();
-    for (const group of flujoGroups) {
-      const pts = group.indices.map((idx) => all[idx]);
-      const cum: number[] = [0];
-      for (let i = 1; i < pts.length; i++) {
-        cum.push(cum[i - 1] + pts[i - 1].distanceTo(pts[i]));
-      }
-      const total = cum[cum.length - 1];
-      if (total <= 1e-6) continue;
-      // Cada flujo arranca en un punto distinto de su propio recorrido (un
-      // "hash" simple del nombre) para que, si hay varios programas
-      // filtrados a la vez, sus luces no avancen sincronizadas.
-      let seed = 0;
-      for (let i = 0; i < group.flujo.length; i++) seed = (seed * 31 + group.flujo.charCodeAt(i)) >>> 0;
-      const startOffset = ((seed % 1000) / 1000) * total;
-      const pos = (pulseClock.current * PULSE_SPEED + startOffset) % total;
-      for (let i = 0; i < group.indices.length; i++) {
-        const dd = cum[i] - pos;
-        const glow = Math.exp(-(dd * dd) / (2 * PULSE_GLOW_SIGMA * PULSE_GLOW_SIGMA));
-        glowByIndex.set(group.indices[i], glow);
-      }
-    }
-
     // Recorridos (líneas gruesas), repartidos en el balde de su Nivel.
     const byBucket: Record<string, { p: number[]; c: number[] }> = {
       principiante: { p: [], c: [] },
@@ -853,16 +796,7 @@ function Scene({
       bucket.p.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
       const ca = toneColor(FLOW_GOLD_NEAR, FLOW_GOLD_FAR, depth[a]);
       const cb = toneColor(FLOW_GOLD_NEAR, FLOW_GOLD_FAR, depth[b]);
-      const glowA = glowByIndex.get(a) ?? 0;
-      const glowB = glowByIndex.get(b) ?? 0;
-      bucket.c.push(
-        ca[0] + (PULSE_GLOW_COLOR[0] - ca[0]) * glowA,
-        ca[1] + (PULSE_GLOW_COLOR[1] - ca[1]) * glowA,
-        ca[2] + (PULSE_GLOW_COLOR[2] - ca[2]) * glowA,
-        cb[0] + (PULSE_GLOW_COLOR[0] - cb[0]) * glowB,
-        cb[1] + (PULSE_GLOW_COLOR[1] - cb[1]) * glowB,
-        cb[2] + (PULSE_GLOW_COLOR[2] - cb[2]) * glowB,
-      );
+      bucket.c.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2]);
     }
     (Object.keys(flowBuckets) as (keyof typeof flowBuckets)[]).forEach((key) => {
       const obj = flowBuckets[key];
