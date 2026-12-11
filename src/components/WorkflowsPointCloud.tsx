@@ -508,6 +508,24 @@ function Scene({
   const baseDistanceRef = useRef(12);
   const bgCount = BACKGROUND_POINTS.length;
 
+  // Cada flujo visible, como tramo contiguo de índices absolutos (fondo +
+  // video), para animar el impulso "neuronal" de punta a punta — mismo
+  // criterio de agrupación que usa buildTopology para armar flowEdges
+  // (pasos consecutivos del mismo flujo dentro de `ordered`).
+  const flujoGroups = useMemo(() => {
+    const groups: { flujo: string; indices: number[] }[] = [];
+    ordered.forEach((v, i) => {
+      const idx = bgCount + i;
+      const last = groups[groups.length - 1];
+      if (last && last.flujo === v.flujo) {
+        last.indices.push(idx);
+      } else {
+        groups.push({ flujo: v.flujo, indices: [idx] });
+      }
+    });
+    return groups.filter((g) => g.indices.length >= 2);
+  }, [ordered, bgCount]);
+
   // --- Posiciones simuladas de TODOS los puntos (fondo + video) ----------
   // Lo que se "dibuja" cada cuadro es una mezcla de la posición de reposo
   // (el fondo nunca se mueve solo; los videos sí, cuando cambian los
@@ -1198,24 +1216,6 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
     const points: Vec3[] = [...BACKGROUND_POINTS, ...ordered.map((v) => targets.get(v.id) as Vec3)];
     return buildTopology(points, ordered, BACKGROUND_POINTS.length);
   }, [ordered, targets]);
-
-  // Cada flujo visible, como tramo contiguo de índices absolutos (fondo +
-  // video), para animar el impulso "neuronal" de punta a punta — mismo
-  // criterio de agrupación que usa buildTopology para armar flowEdges
-  // (pasos consecutivos del mismo flujo dentro de `ordered`).
-  const flujoGroups = useMemo(() => {
-    const groups: { flujo: string; indices: number[] }[] = [];
-    ordered.forEach((v, i) => {
-      const idx = bgCount + i;
-      const last = groups[groups.length - 1];
-      if (last && last.flujo === v.flujo) {
-        last.indices.push(idx);
-      } else {
-        groups.push({ flujo: v.flujo, indices: [idx] });
-      }
-    });
-    return groups.filter((g) => g.indices.length >= 2);
-  }, [ordered, bgCount]);
 
   useEffect(() => {
     const n = BACKGROUND_POINTS.length + ordered.length;
