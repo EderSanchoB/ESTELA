@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { LineMaterial, LineSegments2, LineSegmentsGeometry } from "three-stdlib";
-import type { WorkflowVideo } from "@/lib/cms";
+import type { ListasOptions, WorkflowVideo } from "@/lib/cms";
 import VideoPlayerModal from "./VideoPlayerModal";
 
 /**
@@ -114,6 +115,26 @@ const NODE_SHAPE_BY_NIVEL: Record<string, NodeShape> = {
 function nodeShapeFor(nivel: string | undefined): NodeShape {
   return NODE_SHAPE_BY_NIVEL[nivelKey(nivel)] ?? "circle";
 }
+
+// --- Leyenda (panel izquierdo, pedido 11/12/2026) --------------------------
+// Eder, viendo el sitio de referencia (grafo 3D de Spinoza, carpeta
+// "CODIGO SPINOZA.zip" en 05_OTROS ARCHIVOS): quiere un cuadro a la
+// izquierda que explique la simbología (forma del punto según Nivel) y
+// qué significa cada Perfil de PC (A/B/C) — la misma info que ya vive en
+// la pestaña "Listas" del CMS (ver fetchListas en cms.ts). El cuadro se
+// puede esconder con una flechita (ver LegendPanel más abajo).
+const NIVEL_LEGEND: { shape: NodeShape; label: string }[] = [
+  { shape: "circle", label: "Principiante" },
+  { shape: "triangle", label: "Intermedio" },
+  { shape: "square", label: "Avanzado" },
+];
+// De más básico a más avanzado (mismo orden que PERFIL_ORDER en
+// WorkflowsExplorer.tsx) — así la leyenda lista Perfil C primero, como ya
+// se acostumbra en el resto de la página.
+const PERFIL_LEGEND_ORDER = ["C", "B", "A"];
+const LEGEND_WIDTH = 248;
+const LEGEND_WIDTH_COMPACT = 208;
+
 const LABEL_MAX_CHARS = 40;
 const LABEL_MAX_CHARS_COMPACT = 24;
 // Por debajo de esta proporción ancho/alto (celular vertical) la figura
@@ -917,6 +938,216 @@ function Scene({
   );
 }
 
+// --- Leyenda y panel de información del video (pedido 11/12/2026) ---------
+// Eder, viendo el sitio de referencia (grafo 3D de Spinoza): "a la
+// izquierda quiero que funcione a manera de tabla de simbología... a la
+// derecha quiero que aparezca la información del video". Dos paneles en
+// vidrio esmerilado (fondo transparente con blur, sin outline, esquinas
+// redondeadas): el de la izquierda (LegendPanel) siempre visible, con una
+// flechita para esconderlo hacia la izquierda; el de la derecha
+// (VideoInfoPanel) solo aparece al hacer clic en un video, junto con el
+// VideoPlayerModal — por eso se monta con un portal a document.body y un
+// z-index más alto que el del modal (z-[100]): si no, el fondo oscuro del
+// modal lo taparía por completo.
+
+/** Icono pequeño de la forma de un punto (ver NODE_SHAPE_BY_NIVEL), para la leyenda y el panel de info. */
+function ShapeIcon({
+  shape,
+  size = 10,
+  className = "bg-neutral-900",
+}: {
+  shape: NodeShape;
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-block shrink-0 ${className} ${shape === "circle" ? "rounded-full" : "rounded-none"}`}
+      style={{
+        width: size,
+        height: size,
+        ...(shape === "triangle" ? { clipPath: "polygon(50% 0%, 0% 100%, 100% 100%)" } : {}),
+      }}
+    />
+  );
+}
+
+/**
+ * Panel izquierdo: simbología (forma del punto según Nivel) + qué
+ * significa cada Perfil de PC — mismo texto que ya vive en la pestaña
+ * "Listas" del CMS (ver fetchListas en cms.ts), para no repetirlo a mano
+ * acá. `listas` puede venir null mientras carga o si falló — en ese caso
+ * se muestra solo la simbología de forma, sin la sección de Perfil de PC.
+ */
+function LegendPanel({
+  listas,
+  open,
+  onToggle,
+  compact,
+}: {
+  listas: ListasOptions | null;
+  open: boolean;
+  onToggle: () => void;
+  compact: boolean;
+}) {
+  const perfilItems = useMemo(() => {
+    const byCodigo = new Map((listas?.perfilPcInfo ?? []).map((p) => [p.codigo, p.descripcion]));
+    const order = Array.from(new Set([...PERFIL_LEGEND_ORDER, ...byCodigo.keys()]));
+    return order
+      .filter((codigo) => byCodigo.has(codigo))
+      .map((codigo) => ({ codigo, descripcion: byCodigo.get(codigo) as string }));
+  }, [listas]);
+
+  const width = compact ? LEGEND_WIDTH_COMPACT : LEGEND_WIDTH;
+
+  return (
+    <div className="pointer-events-none absolute inset-y-4 left-3 z-20 flex items-stretch sm:inset-y-6 sm:left-4">
+      <div
+        className="overflow-hidden transition-[width,opacity] duration-300 ease-out"
+        style={{ width: open ? width : 0, opacity: open ? 1 : 0 }}
+      >
+        <div
+          className="pointer-events-auto flex h-full flex-col gap-5 overflow-y-auto rounded-3xl p-5 text-neutral-900"
+          style={{
+            width,
+            background: "rgba(255,255,255,0.6)",
+            backdropFilter: "blur(20px)",
+            WebkitBackdropFilter: "blur(20px)",
+          }}
+        >
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-neutral-400">
+              Simbología
+            </p>
+            <ul className="mt-3 flex flex-col gap-2.5">
+              {NIVEL_LEGEND.map((item) => (
+                <li key={item.label} className="flex items-center gap-3">
+                  <ShapeIcon shape={item.shape} />
+                  <span className="font-sans text-[13px] text-neutral-700">{item.label}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {perfilItems.length > 0 && (
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-neutral-400">
+                Perfil de PC
+              </p>
+              <ul className="mt-3 flex flex-col gap-3">
+                {perfilItems.map((item) => (
+                  <li key={item.codigo}>
+                    <p className="font-sans text-[13px] font-semibold text-neutral-800">
+                      Perfil {item.codigo}
+                    </p>
+                    <p className="mt-0.5 font-sans text-xs leading-relaxed text-neutral-500">
+                      {item.descripcion}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label={open ? "Ocultar la leyenda" : "Mostrar la leyenda"}
+        aria-expanded={open}
+        className="pointer-events-auto my-auto flex h-9 w-6 shrink-0 items-center justify-center self-center rounded-full text-neutral-500 transition-colors hover:text-neutral-900"
+        style={{
+          background: "rgba(255,255,255,0.6)",
+          backdropFilter: "blur(20px)",
+          WebkitBackdropFilter: "blur(20px)",
+        }}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="12"
+          height="12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          style={{ transform: open ? "rotate(180deg)" : "none" }}
+        >
+          <polyline points="9,6 15,12 9,18" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Panel derecho: info del video activo + espacio para plantillas/archivos
+ * descargables de ese paso (Eder: "acá mismo vamos a poder poner
+ * información sobre el tutorial, plantillas o archivos descargables") —
+ * la hoja CMS todavía no tiene una columna para eso, así que por ahora
+ * muestra un aviso; agregar los enlaces reales es sumar una columna en
+ * "Tutoriales" y leerla en cms.ts, el día que Eder tenga ese contenido.
+ *
+ * Solo aparece al hacer clic en un video (mismo gatillo que abre
+ * VideoPlayerModal) — portal a document.body con z-[110], por encima del
+ * fondo oscuro del modal (z-[100]). Oculto en pantallas angostas/medianas
+ * (el modal centrado de 960px ya no deja espacio libre a los lados ahí).
+ */
+function VideoInfoPanel({ video }: { video: WorkflowVideo }) {
+  const shape = nodeShapeFor(video.nivel);
+  const meta = [video.programa, video.nivel, video.perfilPc ? `Perfil ${video.perfilPc}` : ""]
+    .filter(Boolean)
+    .join(" · ");
+
+  return createPortal(
+    <div className="pointer-events-none fixed inset-y-6 right-4 z-[110] hidden w-[300px] xl:flex 2xl:right-8">
+      <div
+        className="pointer-events-auto flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl p-6 text-white"
+        style={{
+          background: "rgba(20,20,20,0.45)",
+          backdropFilter: "blur(22px)",
+          WebkitBackdropFilter: "blur(22px)",
+        }}
+      >
+        <div>
+          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
+            Paso {pad2(video.paso)}
+            {meta ? ` · ${meta}` : ""}
+          </p>
+          <h3 className="mt-2 flex items-start gap-2 font-display text-lg font-semibold leading-snug">
+            <span className="mt-1.5">
+              <ShapeIcon shape={shape} size={9} className="bg-white" />
+            </span>
+            {cleanTitle(video.titulo) || video.id}
+          </h3>
+          {video.duracionMin > 0 && (
+            <p className="mt-1 font-sans text-xs text-white/50">{video.duracionMin} min</p>
+          )}
+        </div>
+
+        {video.descripcion && (
+          <p className="font-sans text-sm font-light leading-relaxed text-white/70">
+            {video.descripcion}
+          </p>
+        )}
+
+        <div>
+          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">
+            Plantillas y archivos descargables
+          </p>
+          <p className="mt-2 font-sans text-xs leading-relaxed text-white/40">
+            Próximamente vas a poder descargar acá las plantillas y los archivos de este paso.
+          </p>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 // --- Puntos de video (HTML encima del lienzo 3D) ----------------------------
 
 function VideoNodes({
@@ -1074,7 +1305,13 @@ function usePrefersReducedMotion() {
   return reduced;
 }
 
-export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[] }) {
+export default function WorkflowsPointCloud({
+  videos,
+  listas,
+}: {
+  videos: WorkflowVideo[];
+  listas: ListasOptions | null;
+}) {
   const [hoveredId, setHoveredIdState] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
@@ -1082,6 +1319,7 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
   const containerRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
   const [canvasHeight, setCanvasHeight] = useState<number | null>(null);
+  const [legendOpen, setLegendOpen] = useState(true);
   const reducedMotion = usePrefersReducedMotion();
 
   // --- Estado compartido para zoom / rotación / arrastre elástico -------
@@ -1107,6 +1345,10 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
     const points: Vec3[] = [...BACKGROUND_POINTS, ...ordered.map((v) => targets.get(v.id) as Vec3)];
     return buildTopology(points, ordered, BACKGROUND_POINTS.length);
   }, [ordered, targets]);
+  const activeVideo = useMemo(
+    () => (activeId ? ordered.find((v) => v.id === activeId) ?? null : null),
+    [activeId, ordered],
+  );
 
   useEffect(() => {
     const n = BACKGROUND_POINTS.length + ordered.length;
@@ -1319,6 +1561,13 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
         nodeRefs={nodeRefs}
       />
 
+      <LegendPanel
+        listas={listas}
+        open={legendOpen}
+        onToggle={() => setLegendOpen((open) => !open)}
+        compact={compact}
+      />
+
       {videos.length === 0 && (
         <p className="pointer-events-none absolute inset-x-0 bottom-8 px-6 text-center font-sans text-sm text-neutral-400">
           Ningún video publicado coincide con estos filtros todavía.
@@ -1333,6 +1582,8 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
           onClose={() => setActiveId(null)}
         />
       )}
+
+      {activeVideo && <VideoInfoPanel video={activeVideo} />}
     </div>
   );
 }

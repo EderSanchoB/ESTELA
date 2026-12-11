@@ -283,7 +283,7 @@ export default function WorkflowsExplorer() {
             </p>
           </div>
         )}
-        {data.status === "ready" && <WorkflowsPointCloud videos={filteredVideos} />}
+        {data.status === "ready" && <WorkflowsPointCloud videos={filteredVideos} listas={data.listas} />}
       </div>
     </div>
   );

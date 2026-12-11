@@ -43,6 +43,13 @@ export type ListasOptions = {
   programa: string[];
   nivel: string[];
   perfilPc: string[];
+  /**
+   * Descripción de cada Perfil de PC (A/B/C), tomada de la columna
+   * "Descripción del perfil" de la pestaña Listas — para mostrarla en
+   * la leyenda de Workflows (pedido 11/12/2026, panel izquierdo con
+   * flechita para esconderlo).
+   */
+  perfilPcInfo: { codigo: string; descripcion: string }[];
 };
 
 // Celdas de una fila gviz: cada una es `{v: valorCrudo, f: valorFormateado}`
@@ -148,26 +155,42 @@ export async function fetchTutoriales(): Promise<WorkflowVideo[]> {
  * agregar un programa, nivel... nuevo, escribirlo en Listas y aparece
  * en los desplegables" (ver cms-estela.md) — esta función es la que
  * cumple esa promesa para la página de Workflows.
+ *
+ * Columna D, "Descripción del perfil": se lee también acá (antes no se
+ * usaba) para armar `perfilPcInfo` — lo que necesita la leyenda de la
+ * nube de puntos (pedido 11/12/2026) para explicar qué significa cada
+ * Perfil de PC (A/B/C) sin que Eder tenga que repetir ese texto en
+ * ningún otro lado. Cada código trae su descripción una sola vez en la
+ * hoja; se usa la primera que aparece.
  */
 export async function fetchListas(): Promise<ListasOptions> {
-  const rows = await fetchGvizRows("Listas", "A2:C500");
+  const rows = await fetchGvizRows("Listas", "A2:D500");
   const programa = new Set<string>();
   const nivel = new Set<string>();
   const perfilPc = new Set<string>();
+  const perfilPcDescripciones = new Map<string, string>();
 
   for (const row of rows) {
     const p = cellText(row[0]);
     const n = cellText(row[1]);
     const pc = cellText(row[2]);
+    const descripcion = cellText(row[3]);
     if (p) programa.add(p);
     if (n) nivel.add(n);
     if (pc) perfilPc.add(pc);
+    if (pc && descripcion && !perfilPcDescripciones.has(pc)) {
+      perfilPcDescripciones.set(pc, descripcion);
+    }
   }
 
   return {
     programa: Array.from(programa),
     nivel: Array.from(nivel),
     perfilPc: Array.from(perfilPc),
+    perfilPcInfo: Array.from(perfilPcDescripciones, ([codigo, descripcion]) => ({
+      codigo,
+      descripcion,
+    })),
   };
 }
 
