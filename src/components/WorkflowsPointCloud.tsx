@@ -963,22 +963,26 @@ type GlassTone = "light" | "dark";
  */
 function glassStyle(tone: GlassTone): React.CSSProperties {
   const light = tone === "light";
-  // Eder (ronda 3): "quiero que sea un poco más transparente (sin quitar
-  // el blur), las líneas parece que las tapa completamente y deberían
-  // verse pero en blur" — se baja la opacidad del relleno y de los
-  // realces internos a la mitad aprox., manteniendo el mismo blur (18px)
-  // y el mismo borde/sombra para que el panel se siga notando sobre el
-  // blanco de la página.
+  // Eder (ronda 4): "la sombra del recuadro se corta y no se difumina" —
+  // el panel vive muy cerca del borde de su contenedor (inset-y-4/left-3),
+  // y una sombra grande (blur 60px) no tiene espacio para desvanecerse
+  // antes de toparse con el overflow:hidden de un ancestro — por eso se
+  // veía como un corte duro en vez de un degradado. Arreglo que pidió
+  // él mismo: "ponle muy poca sombra y que no llegue al límite" — se
+  // encoge mucho (blur/offset/spread bajos) para que quepa completa
+  // dentro del margen disponible y nunca choque con ese borde. También
+  // "sigue sin verse transparente": se vuelve a bajar bastante más la
+  // opacidad del relleno (y de los realces), sin tocar el blur de 18px.
   return {
     background: light
-      ? "linear-gradient(135deg, rgba(255,255,255,0.38) 0%, rgba(214,220,232,0.2) 55%, rgba(255,255,255,0.32) 100%)"
-      : "linear-gradient(135deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.04) 55%, rgba(255,255,255,0.12) 100%)",
+      ? "linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(214,220,232,0.12) 55%, rgba(255,255,255,0.18) 100%)"
+      : "linear-gradient(135deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.03) 55%, rgba(255,255,255,0.1) 100%)",
     backdropFilter: "blur(18px) saturate(160%)",
     WebkitBackdropFilter: "blur(18px) saturate(160%)",
-    border: light ? "1px solid rgba(17,24,39,0.09)" : "1px solid rgba(255,255,255,0.14)",
+    border: light ? "1px solid rgba(17,24,39,0.12)" : "1px solid rgba(255,255,255,0.16)",
     boxShadow: light
-      ? "0 24px 60px -16px rgba(20,20,35,0.3), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 -1px 0 rgba(170,178,200,0.2)"
-      : "0 24px 60px -16px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(255,255,255,0.04)",
+      ? "0 4px 10px -4px rgba(20,20,35,0.16), inset 0 1px 0 rgba(255,255,255,0.4), inset 0 -1px 0 rgba(170,178,200,0.12)"
+      : "0 4px 10px -4px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -1px 0 rgba(255,255,255,0.03)",
   };
 }
 
@@ -990,7 +994,7 @@ function GlassSheen({ tone }: { tone: GlassTone }) {
   // en el panel claro (ya tiene poco contraste de por sí) que en el
   // oscuro. Opacidades bajadas junto con glassStyle (ronda 3) para que
   // el brillo no vuelva a tapar lo que hay detrás.
-  const peak = tone === "light" ? 0.32 : 0.16;
+  const peak = tone === "light" ? 0.2 : 0.1;
   return (
     <span
       aria-hidden="true"
