@@ -76,7 +76,28 @@ const MOUSE_TILT_Y = 0.35; // rad
 const MESH_TONE: [number, number] = [0.07, 0.86];
 const VIDEO_TONE: [number, number] = [0.02, 0.45];
 const LABEL_TONE: [number, number] = [0.07, 0.48];
-const FLOW_TONE: [number, number] = [0.0, 0.35];
+
+// --- Color "neuronal" de los recorridos activos (pedido 11/12/2026) -------
+// Eder: "quiero que en la nube de puntos se vea, digamos, como una
+// conexión neuronal. Entonces quiero que este código de color sea el que
+// tienen las conexiones que tengo activas en los filtros" (compartió el
+// hex #FFDF7E). Antes los recorridos (flowEdges) usaban la misma gama de
+// grises que la red general (FLOW_TONE); ahora usan este dorado, más
+// oscuro hacia el fondo igual que antes se oscurecía el gris.
+const FLOW_GOLD_NEAR: [number, number, number] = [1, 0.875, 0.494]; // #FFDF7E
+const FLOW_GOLD_FAR: [number, number, number] = [0.56, 0.46, 0.2];
+
+// --- Impulso "neuronal" viajando por cada recorrido (mismo pedido) --------
+// "...me gustaría que tenga una pequeña animación donde hay como impulsos
+// neuronales que van desde el 1 hasta el 10 o al que esté al último que
+// esté marcado en esa línea y que se vaya, un destellito blanco". Un
+// punto brillante (núcleo blanco + halo dorado) recorre cada flujo
+// visible de punta a punta, a velocidad constante, en bucle.
+const PULSE_CAPACITY = 12; // cupos de sobra (hoy hay 7 programas/flujos)
+const PULSE_SPEED = 1.1; // unidades de escena por segundo
+const PULSE_CORE_RADIUS = 0.05;
+const PULSE_HALO_RADIUS = 0.13;
+const PULSE_HALO_OPACITY = 0.45;
 
 const BG_DOT_RADIUS = 0.024;
 const NODE_IDLE_SIZE = 14;
@@ -479,6 +500,9 @@ function Scene({
   const rootRef = useRef<THREE.Group>(null);
   const vertical = size.width / Math.max(size.height, 1) < VERTICAL_ASPECT;
   const dotsRef = useRef<THREE.InstancedMesh>(null);
+  const pulseRef = useRef<THREE.InstancedMesh>(null);
+  const pulseHaloRef = useRef<THREE.InstancedMesh>(null);
+  const pulseClock = useRef(0);
   const swayClock = useRef(0);
   const tilt = useRef({ x: 0, y: 0 });
   const baseDistanceRef = useRef(12);
@@ -591,6 +615,7 @@ function Scene({
       ndc: new THREE.Vector3(),
       color: new THREE.Color(),
       matrix: new THREE.Matrix4(),
+      matrix2: new THREE.Matrix4(),
       disp: [] as THREE.Vector3[],
       avg: new THREE.Vector3(),
     }),
@@ -706,6 +731,15 @@ function Scene({
     const dSpan = Math.max(Math.max(...distances) - dMin, 1e-6);
     const depth = distances.map((d) => (d - dMin) / dSpan);
     const tone = (range: [number, number], t: number) => range[0] + (range[1] - range[0]) * t;
+    const toneColor = (
+      near: [number, number, number],
+      far: [number, number, number],
+      t: number,
+    ): [number, number, number] => [
+      near[0] + (far[0] - near[0]) * t,
+      near[1] + (far[1] - near[1]) * t,
+      near[2] + (far[2] - near[2]) * t,
+    ];
 
     // --- Enlaces directos del punto resaltado (hover) -------------------
     // Ojo: si hoveredId quedara "huérfano" (un video que ya no está en
@@ -765,9 +799,9 @@ function Scene({
       const pa = all[a];
       const pb = all[b];
       bucket.p.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
-      const ga = tone(FLOW_TONE, depth[a]);
-      const gb = tone(FLOW_TONE, depth[b]);
-      bucket.c.push(ga, ga, ga, gb, gb, gb);
+      const ca = toneColor(FLOW_GOLD_NEAR, FLOW_GOLD_FAR, depth[a]);
+      const cb = toneColor(FLOW_GOLD_NEAR, FLOW_GOLD_FAR, depth[b]);
+      bucket.c.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2]);
     }
     (Object.keys(flowBuckets) as (keyof typeof flowBuckets)[]).forEach((key) => {
       const obj = flowBuckets[key];
@@ -796,6 +830,68 @@ function Scene({
         obj.visible = false;
       }
     });
+
+    // Impulsos "neuronales": un punto (núcleo blanco + halo dorado) recorre
+    // cada flujo visible de punta a punta, en bucle, a velocidad constante
+    // (no a duración fija) para que un recorrido largo y uno corto no se
+    // vean "a destiempo" de forma rara. Ver PULSE_SPEED/PULSE_CAPACITY.
+    pulseClock.current += dt;
+    const pulseCore = pulseRef.current;
+    const pulseHalo = pulseHaloRef.current;
+    if (pulseCore && pulseHalo) {
+      let slot = 0;
+      for (const group of flujoGroups) {
+        if (slot >= PULSE_CAPACITY) break;
+        const pts = group.indices.map((idx) => all[idx]);
+        const segLens: number[] = [];
+        let total = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const d = pts[i].distanceTo(pts[i + 1]);
+          segLens.push(d);
+          total += d;
+        }
+        if (total <= 1e-6) continue;
+        // Cada flujo arranca en un punto distinto de su propio recorrido
+        // (un "hash" simple del nombre del flujo) para que, si hay varios
+        // programas filtrados a la vez, sus impulsos no viajen pegados.
+        let seed = 0;
+        for (let i = 0; i < group.flujo.length; i++) seed = (seed * 31 + group.flujo.charCodeAt(i)) >>> 0;
+        const startOffset = ((seed % 1000) / 1000) * total;
+        const dist = (pulseClock.current * PULSE_SPEED + startOffset) % total;
+        let acc = 0;
+        let x = pts[0].x;
+        let y = pts[0].y;
+        let z = pts[0].z;
+        for (let i = 0; i < segLens.length; i++) {
+          const segLen = segLens[i];
+          if (dist <= acc + segLen || i === segLens.length - 1) {
+            const t = segLen > 1e-6 ? Math.min(1, Math.max(0, (dist - acc) / segLen)) : 0;
+            x = pts[i].x + (pts[i + 1].x - pts[i].x) * t;
+            y = pts[i].y + (pts[i + 1].y - pts[i].y) * t;
+            z = pts[i].z + (pts[i + 1].z - pts[i].z) * t;
+            break;
+          }
+          acc += segLen;
+        }
+        scratch.matrix.identity().setPosition(x, y, z);
+        pulseCore.setMatrixAt(slot, scratch.matrix);
+        scratch.matrix2.makeScale(PULSE_HALO_RADIUS / PULSE_CORE_RADIUS, PULSE_HALO_RADIUS / PULSE_CORE_RADIUS, PULSE_HALO_RADIUS / PULSE_CORE_RADIUS);
+        scratch.matrix2.setPosition(x, y, z);
+        pulseHalo.setMatrixAt(slot, scratch.matrix2);
+        slot++;
+      }
+      // Cupos sin usar (menos flujos activos que PULSE_CAPACITY) se
+      // esconden escalándolos a 0 en vez de dejarles la última posición.
+      for (let i = slot; i < PULSE_CAPACITY; i++) {
+        scratch.matrix.makeScale(0, 0, 0);
+        pulseCore.setMatrixAt(i, scratch.matrix);
+        pulseHalo.setMatrixAt(i, scratch.matrix);
+      }
+      pulseCore.instanceMatrix.needsUpdate = true;
+      pulseHalo.instanceMatrix.needsUpdate = true;
+      pulseCore.visible = slot > 0;
+      pulseHalo.visible = slot > 0;
+    }
 
     // Resalte de enlaces del punto bajo el mouse.
     if (highlightEdges.length > 0) {
@@ -892,6 +988,23 @@ function Scene({
         <instancedMesh ref={dotsRef} args={[undefined, undefined, bgCount]} frustumCulled={false}>
           <sphereGeometry args={[BG_DOT_RADIUS, 10, 10]} />
           <meshBasicMaterial />
+        </instancedMesh>
+        {/* Impulso "neuronal": halo dorado translúcido + núcleo blanco
+            encima, uno por cada flujo visible (ver flujoGroups/PULSE_*). */}
+        <instancedMesh ref={pulseHaloRef} args={[undefined, undefined, PULSE_CAPACITY]} frustumCulled={false} renderOrder={11}>
+          <sphereGeometry args={[PULSE_CORE_RADIUS, 12, 12]} />
+          <meshBasicMaterial
+            color="#ffdf7e"
+            transparent
+            opacity={PULSE_HALO_OPACITY}
+            depthWrite={false}
+            toneMapped={false}
+            blending={THREE.AdditiveBlending}
+          />
+        </instancedMesh>
+        <instancedMesh ref={pulseRef} args={[undefined, undefined, PULSE_CAPACITY]} frustumCulled={false} renderOrder={12}>
+          <sphereGeometry args={[PULSE_CORE_RADIUS, 12, 12]} />
+          <meshBasicMaterial color="#ffffff" depthWrite={false} toneMapped={false} />
         </instancedMesh>
 
       </group>
@@ -1085,6 +1198,24 @@ export default function WorkflowsPointCloud({ videos }: { videos: WorkflowVideo[
     const points: Vec3[] = [...BACKGROUND_POINTS, ...ordered.map((v) => targets.get(v.id) as Vec3)];
     return buildTopology(points, ordered, BACKGROUND_POINTS.length);
   }, [ordered, targets]);
+
+  // Cada flujo visible, como tramo contiguo de índices absolutos (fondo +
+  // video), para animar el impulso "neuronal" de punta a punta — mismo
+  // criterio de agrupación que usa buildTopology para armar flowEdges
+  // (pasos consecutivos del mismo flujo dentro de `ordered`).
+  const flujoGroups = useMemo(() => {
+    const groups: { flujo: string; indices: number[] }[] = [];
+    ordered.forEach((v, i) => {
+      const idx = bgCount + i;
+      const last = groups[groups.length - 1];
+      if (last && last.flujo === v.flujo) {
+        last.indices.push(idx);
+      } else {
+        groups.push({ flujo: v.flujo, indices: [idx] });
+      }
+    });
+    return groups.filter((g) => g.indices.length >= 2);
+  }, [ordered, bgCount]);
 
   useEffect(() => {
     const n = BACKGROUND_POINTS.length + ordered.length;
